@@ -16,8 +16,8 @@ check("有 rememberPlain", /function rememberPlain\(/.test(html));
 check("有 getPlain", /function getPlain\(/.test(html));
 check("有 copyText", /async function copyText\(/.test(html));
 check("生成时记住明文", /rememberPlain\(kh, k\)/.test(html));
-check("有 setplain 操作", /actName === "setplain"/.test(html));
-check("有填明文按钮", /data-act="setplain"/.test(html));
+check("已删除 setplain 操作", !/actName === "setplain"/.test(html));
+check("已删除填明文按钮", !/data-act="setplain"/.test(html));
 check("删除时清明文", /delete pm\[key\]/.test(html));
 
 console.log("\n=== 2. 复制按钮：卡密列 ===");
@@ -55,9 +55,18 @@ console.log("\n=== 8. 看设备弹窗支持复制 ===");
 check("弹窗支持 c1/c2 复制", /\^c\(\\d\+\)\$/.test(html));
 check("弹窗提示可复制", /输入 c1 \/ c2/.test(html));
 
-console.log("\n=== 9. 明文校验：哈希必须匹配 ===");
-check("setplain 校验 keyHash", /if\(keyHash\(pk\) !== key\) return msg\("明文与哈希不匹配/.test(html));
-check("setplain 转大写", /const pk = h\.trim\(\)\.toUpperCase\(\)/.test(html));
+console.log("\n=== 9. 设备上报拉取 ===");
+check("有 fetchDeviceReports", /async function fetchDeviceReports\(/.test(html));
+check("REPORT_TOPIC 与客户端一致", /ks_dev_9911_parke001/.test(html));
+check("ntfy 轮询 URL", /ntfy\.sh\/\$\{REPORT_TOPIC\}\/json\?poll=1/.test(html));
+check("解析 event=message", /obj\.event !== "message"/.test(html));
+check("解析 payload.kh/hh", /!payload \|\| !payload\.kh \|\| !payload\.hh/.test(html));
+check("去重：已在列表就跳过", /if\(devs\.includes\(hh\)\) continue/.test(html));
+check("满了不加", /if\(devs\.length >= mx\) continue/.test(html));
+check("拉取后保存 keys", /await saveKeys\(`pull device reports/.test(html));
+check("有拉设备按钮", /id="btnPullDev"/.test(html));
+check("按钮事件已绑定", /\$\("btnPullDev"\)\.addEventListener/.test(html));
+check("按钮提示先连接", /if\(!state\.token\) return msg\("先连接仓库"/.test(html));
 
 console.log("\n=== 10. 函数可运行性 ===");
 // 抽出纯逻辑段测试 plainMap 逻辑

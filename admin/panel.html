@@ -741,11 +741,12 @@ async function act(actName, key, btn){
     }
     else if(actName === "cleardev"){
       const devs = Array.isArray(v.devices) ? v.devices : [];
-      if(!devs.length) return msg("本来就没有设备", "info");
-      if(!confirm(`清空 ${devs.length} 台设备？`)) return;
+      if(!confirm(`重置设备？${devs.length ? "（清空 " + devs.length + " 台）" : "（当前无设备）"}`)) return;
       v.devices = [];
+      // v3.10：记下重置时间，客户端仲裁时忽略这之前的旧上报
+      v.devResetAt = Math.floor(Date.now() / 1000);
       await saveKeys(`cleardev ${key.slice(0, 12)}`);
-      msg(`已清空 ${devs.length} 台设备`, "ok");
+      msg(`已重置设备（旧上报将被忽略）`, "ok");
     }
     else if(actName === "bind"){
       const h = prompt("输入 HWID（留空 = 解除绑定）:", "");

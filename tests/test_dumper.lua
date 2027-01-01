@@ -28,29 +28,32 @@ for i = 1, #hA do print("   -", hA[i]) end
 check("检出 HTTPSPY_DUMPER", sA == true)
 _G.HTTPSPY_DUMPER = nil
 
-print("\n=== 场景 B：dumper 建了 CcatSPY 目录 ===")
+print("\n=== 场景 B：CcatSPY 目录（v3.3 起不再据此判定）===")
 _G.isfolder = function(p) return p == "CcatSPY" end
 local sB, hB = KS.detectSpy()
 print("  spied:", sB)
 for i = 1, #hB do print("   -", hB[i]) end
-check("检出 CcatSPY 目录", sB == true)
+-- 空目录可能是上次残留，不据此卡死
+check("空 CcatSPY 目录不误报", sB == false)
 _G.isfolder = nil
 
-print("\n=== 场景 C：dumper hook 了 loadstring ===")
+print("\n=== 场景 C：loadstring 被换（v3.3 起不再据此判定）===")
 local fakeLoad = function(s) return load(s) end
 _G.loadstring = fakeLoad
 local sC, hC = KS.detectSpy()
 print("  spied:", sC)
 for i = 1, #hC do print("   -", hC[i]) end
-check("检出 loadstring 被换", sC == true)
+-- 执行器自己就包装了 loadstring，不能据此判抓包
+check("loadstring 被换不误报", sC == false)
 _G.loadstring = nil
 
-print("\n=== 场景 D：hookfunction 把 request 换成 Lua 函数 ===")
+print("\n=== 场景 D：request 是 Lua 函数（v3.3 起不再据此判定）===")
 _G.request = function() end
 local sD, hD = KS.detectSpy()
 print("  spied:", sD)
 for i = 1, #hD do print("   -", hD[i]) end
-check("检出 request 非原生", sD == true)
+-- 执行器的 request 本来就是 Lua 包装
+check("Lua 包装的 request 不误报", sD == false)
 _G.request = nil
 
 print("\n=== 场景 E：isfunctionhooked 报告被 hook ===")

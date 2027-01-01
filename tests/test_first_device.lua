@@ -27,8 +27,9 @@ local function extractNum(s, key)
 	return tonumber(string.match(s, pat))
 end
 
-local function isFirst(body, kh, hh)
+local function isFirst(body, kh, hh, resetAt)
 	if not body then return true end
+	resetAt = tonumber(resetAt) or 0
 	local lines = parseReports(body)
 	local earliest, earliestTs = nil, nil
 
@@ -44,9 +45,12 @@ local function isFirst(body, kh, hh)
 				-- ntfy 服务器时间优先，其次 payload 里的 ts
 				local ts = extractNum(line, "time") or extractNum(msg, "ts") or 0
 				if pkh == kh and phh then
-					if not earliestTs or ts < earliestTs then
-						earliestTs = ts
-						earliest = phh
+					-- v3.10：忽略重置之前的旧上报
+					if ts >= resetAt then
+						if not earliestTs or ts < earliestTs then
+							earliestTs = ts
+							earliest = phh
+						end
 					end
 				end
 			end
@@ -107,6 +111,30 @@ check("缺 ts 也是最早 → 别人被拒", isFirst(noTs .. "\n" .. line(KH, H
 print("\n=== 9. 只有别人的记录（自己没上报）===")
 b = line(KH, H2, 100)
 check("只有 H2 → H1 被拒", isFirst(b, KH, H1) == false)
+
+print("\n=== 10. devResetAt：忽略重置之前的旧上报 ===")
+-- 旧设备 H1 在 ts=100 上报过，管理员在 ts=200 重置
+b = line(KH, H1, 100)
+check("重置前：H2 被拒", isFirst(b, KH, H2, 0) == false)
+check("重置后(200)：旧 H1 被忽略 → H2 放行",
+	isFirst(b, KH, H2, 200) == true)
+check("重置后(200)：旧 H1 被忽略 → H1 也放行",
+	isFirst(b, KH, H1, 200) == true)
+
+print("\n=== 11. 重置后新上报仍能仲裁 ===")
+-- 重置(200)后：H2 在 250 上报，H3 在 300 上报
+b = line(KH, H1, 100) .. "\n" .. line(KH, H2, 250) .. "\n" .. line(KH, H3, 300)
+check("旧 H1 被忽略", isFirst(b, KH, H1, 200) == false)
+check("H2 是新窗口内最早 → 放行", isFirst(b, KH, H2, 200) == true)
+check("H3 晚于 H2 → 被拒", isFirst(b, KH, H3, 200) == false)
+
+print("\n=== 12. 边界：恰好等于 resetAt ===")
+b = line(KH, H1, 200)
+check("ts == resetAt 算有效", isFirst(b, KH, H1, 200) == true)
+
+print("\n=== 13. 重置后无人上报：放行 ===")
+b = line(KH, H1, 100)
+check("重置后没有任何新上报 → 放行", isFirst(b, KH, H2, 999999) == true)
 
 print(string.format("\n通过 %d / %d", pass, pass + fail))
 os.exit(fail == 0 and 0 or 1)

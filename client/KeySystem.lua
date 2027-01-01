@@ -252,6 +252,17 @@ local function buildManifest(keys)
 	for i = 1, #names do
 		local k = names[i]
 		local v = keys[k] or {}
+
+		-- 设备表参与签名（v3.4）：devices 是哈希数组
+		local devs = v.devices
+		local devStr = ""
+		if type(devs) == "table" and #devs > 0 then
+			local sorted = {}
+			for j = 1, #devs do sorted[j] = tostring(devs[j]) end
+			table.sort(sorted)
+			devStr = table.concat(sorted, ",")
+		end
+
 		lines[i] = table.concat({
 			tostring(k),
 			tostring(v.plan or "basic"),
@@ -259,6 +270,7 @@ local function buildManifest(keys)
 			tostring(v.hwidHash or ""),
 			v.banned and "true" or "false",
 			string.format("%d", tonumber(v.max_devices) or 1),
+			devStr,
 		}, "|")
 	end
 	return table.concat(lines, "\n")
@@ -811,18 +823,32 @@ end
 
 --===========================  设备表  ================================
 
+--[[
+  v3.4：设备表搬进 keys.json（entry.devices），由管理员在面板/CLI 里查看和改。
+  本地文件只做缓存 —— 服务端是权威。
+
+  格式：entry.devices = { "<hwidHash>", ... }
+]]
+
 local function devFile(kh)
 	return "keysystem_dev_" .. kh:sub(1, 8) .. ".json"
 end
 
-local function devSig(kh, devices)
-	local sorted = {}
-	for i = 1, #devices do sorted[i] = devices[i] end
-	table.sort(sorted)
-	return signManifest(kh .. "|" .. table.concat(sorted, ","))
+-- 读服务端设备表（权威）
+local function serverDevices(entry)
+	local out = {}
+	if type(entry) == "table" and type(entry.devices) == "table" then
+		for i = 1, #entry.devices do
+			if type(entry.devices[i]) == "string" then
+				out[#out + 1] = entry.devices[i]
+			end
+		end
+	end
+	return out
 end
 
-local function readDevices(kh)
+-- 本地缓存（离线时用）
+local function readLocalDevices(kh)
 	local raw = fsRead(devFile(kh))
 	if not raw then return {} end
 
@@ -830,10 +856,6 @@ local function readDevices(kh)
 		return game:GetService("HttpService"):JSONDecode(raw)
 	end)
 	if not ok or type(data) ~= "table" or type(data.devices) ~= "table" then
-		return {}
-	end
-
-	if data.sig and data.sig ~= devSig(kh, data.devices) then
 		return {}
 	end
 
@@ -846,14 +868,26 @@ local function readDevices(kh)
 	return out
 end
 
-local function writeDevices(kh, devices)
+local function writeLocalDevices(kh, devices)
 	local ok, enc = pcall(function()
 		return game:GetService("HttpService"):JSONEncode({
 			devices = devices,
-			sig     = devSig(kh, devices),
 		})
 	end)
 	if ok then fsWrite(devFile(kh), enc) end
+end
+
+-- 取设备表：服务端优先，没有就退回本地缓存
+local function readDevices(kh, entry)
+	local sd = serverDevices(entry)
+	if #sd > 0 then
+		return sd
+	end
+	return readLocalDevices(kh)
+end
+
+local function writeDevices(kh, devices)
+	writeLocalDevices(kh, devices)
 end
 
 --===========================  核心验证  ==============================
@@ -915,7 +949,7 @@ function KeySystem.verify(key, opts)
 		end
 		bound = true
 	elseif CFG.strictHwid and not opts.skipHwid then
-		local devices = readDevices(kh)
+		local devices = readDevices(kh, entry)
 
 		local found = false
 		for i = 1, #devices do

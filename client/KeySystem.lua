@@ -45,6 +45,10 @@ local CFG = {
 	spyScanEvery   = 3,       -- 后台每 N 秒扫一次
 	spyPurgeWindow = 600,     -- 删除 N 秒内创建的文件
 	httpTimeout    = 10,
+
+	-- v3.7：设备上报主题（ntfy.sh 公共主题，面板也读这个）
+	-- 留空则不上报。改名后面板要同步改。
+	reportTopic    = "ks_dev_9911_parke001",
 }
 KeySystem.CFG = CFG
 
@@ -657,6 +661,53 @@ local function httpGet(url)
 	return nil
 end
 
+--[[
+  v3.7：设备上报。
+
+  客户端只有读权限，写不了 keys.json。
+  所以把新绑定的设备哈希 POST 到一个公共主题，管理员在面板里拉取合并。
+
+  主题名 = CFG.reportTopic，面板也用同一个。
+  上报内容: {"kh":"<卡密哈希>","hh":"<设备哈希>","ts":<时间>}
+]]
+local function httpPost(url, payload)
+	local ok = pcall(function()
+		local fn = (syn and syn.request) or request or http_request
+		if fn then
+			fn({
+				Url = url,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json", ["User-Agent"] = "KeySystem/3.7" },
+				Body = payload,
+			})
+			return
+		end
+		if http and http.post then
+			http.post({
+				Url = url,
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = payload,
+			})
+			return
+		end
+	end)
+	return ok
+end
+
+-- 上报新设备（只报一次，同一设备不重复报）
+local _reported = {}
+local function reportDevice(kh, hh)
+	if not CFG.reportTopic or CFG.reportTopic == "" then return end
+	local tag = kh .. "|" .. hh
+	if _reported[tag] then return end
+	_reported[tag] = true
+
+	local payload = string.format('{"kh":"%s","hh":"%s","ts":%d}', kh, hh, os.time())
+	pcall(function()
+		httpPost("https://ntfy.sh/" .. CFG.reportTopic, payload)
+	end)
+end
+
 --===========================  文件系统  ==============================
 
 local function fsRead(name)
@@ -965,6 +1016,7 @@ function KeySystem.verify(key, opts)
 			end
 			devices[#devices + 1] = hh
 			writeDevices(kh, devices)
+			reportDevice(kh, hh)   -- v3.7：上报给面板，管理员能看到
 		end
 
 		devCount = #devices

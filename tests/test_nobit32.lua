@@ -16,5 +16,13 @@ local keys = {
 }
 local sig = KS.signManifest(KS.buildManifest(keys))
 print("no-bit32 sig = " .. sig)
-assert(sig == "f98cdd78708cb5c8", "回退路径结果不一致!")
+-- 期望值与「有 bit32」路径对比，而不是硬编码（manifest 格式会变）
+local f2 = assert(io.open("/storage/emulated/0/keysystem/client/KeySystem.lua"))
+local src2 = f2:read("*a")
+f2:close()
+local cut2 = src2:find("%-%-%=+  HTTP")
+local KS_ok = assert(load(src2:sub(1, cut2 - 1) .. "\nreturn KeySystem"))()
+local sig_ok = KS_ok.signManifest(KS_ok.buildManifest(keys))
+print("bit32    sig = " .. sig_ok)
+assert(sig == sig_ok, "回退路径结果不一致!")
 print("[OK] 无 bit32 回退路径正确")

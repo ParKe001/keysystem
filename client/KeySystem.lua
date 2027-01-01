@@ -48,7 +48,7 @@ local CFG = {
 
 	-- v3.7：设备上报主题（ntfy.sh 公共主题，面板也读这个）
 	-- 留空则不上报。改名后面板要同步改。
-	reportTopic    = "ks_dev_9911_parke001",
+	reportTopic    = "ks_dev_2027_parke001_v2",
 }
 KeySystem.CFG = CFG
 

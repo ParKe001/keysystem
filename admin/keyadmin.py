@@ -81,6 +81,8 @@ def build_manifest(keys):
     lines = []
     for k in sorted(keys):
         v = keys.get(k) or {}
+        devs = v.get("devices") or []
+        dev_str = ",".join(sorted(str(d) for d in devs)) if devs else ""
         lines.append("|".join([
             str(k),
             str(v.get("plan", "basic")),
@@ -88,6 +90,7 @@ def build_manifest(keys):
             str(v.get("hwidHash", "") or ""),
             "true" if v.get("banned") else "false",
             str(int(v.get("max_devices", 1) or 1)),
+            dev_str,
         ]))
     return "\n".join(lines)
 
@@ -309,10 +312,129 @@ def cmd_info(args):
         "banned": bool(v.get("banned")),
         "hwidHash": v.get("hwidHash") or "",
         "max_devices": v.get("max_devices", 1),
+        "devices": v.get("devices") or [],
         "created": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(v.get("created", 0))),
         "expires": "永久" if exp == 0 else time.strftime(
             "%Y-%m-%d %H:%M:%S", time.localtime(exp)),
     }, ensure_ascii=False, indent=2))
+
+def cmd_devices(args):
+    """列出某张卡密绑定的所有设备"""
+    data, _ = load_remote()
+    keys = data.get("keys", {})
+    kh = resolve_hash(keys, args.key)
+    if not kh:
+        die("找不到卡密")
+    v = keys[kh]
+    devs = v.get("devices") or []
+    print("卡密哈希: %s" % kh)
+    print("套餐    : %s" % v.get("plan", "basic"))
+    print("上限    : %d 台" % int(v.get("max_devices", 1) or 1))
+    print("已绑    : %d 台" % len(devs))
+    if not devs:
+        print("\n(没有设备)")
+        return
+    print("\n%-4s %-66s" % ("#", "HWID HASH"))
+    print("-" * 74)
+    for i, d in enumerate(devs, 1):
+        print("%-4d %s" % (i, d))
+
+def cmd_adddev(args):
+    """手动给卡密添加一个设备（输入 HWID 或 HWID 哈希）"""
+    data, sha = load_remote()
+    keys = data["keys"]
+    kh = resolve_hash(keys, args.key)
+    if not kh:
+        die("找不到卡密")
+    v = keys[kh]
+
+    devs = list(v.get("devices") or [])
+    raw = args.hwid.strip()
+    # 64 位 hex 视为已经是哈希，否则当作原始 HWID 去哈希
+    if len(raw) == 64 and all(c in "0123456789abcdef" for c in raw.lower()):
+        hh = raw.lower()
+    else:
+        hh = hwid_hash(raw)
+
+    if hh in devs:
+        print("[i] 这个设备已经在列表里了")
+        return
+    devs.append(hh)
+    v["devices"] = devs
+    save_remote(data, sha, "adddev: %s +1" % kh[:16])
+    print("[+] 已添加设备 %s" % hh[:16] + "..")
+
+def cmd_deldev(args):
+    """从卡密里删掉一个设备（按序号或哈希前缀）"""
+    data, sha = load_remote()
+    keys = data["keys"]
+    kh = resolve_hash(keys, args.key)
+    if not kh:
+        die("找不到卡密")
+    v = keys[kh]
+    devs = list(v.get("devices") or [])
+    if not devs:
+        die("这张卡密没有绑定设备")
+
+    target = args.device.strip()
+    idx = None
+
+    # 纯数字 → 序号
+    if target.isdigit():
+        n = int(target)
+        if 1 <= n <= len(devs):
+            idx = n - 1
+    else:
+        low = target.lower()
+        for i, d in enumerate(devs):
+            if d.startswith(low):
+                idx = i
+                break
+
+    if idx is None:
+        die("找不到这个设备：%s" % target)
+
+    removed = devs.pop(idx)
+    v["devices"] = devs
+    save_remote(data, sha, "deldev: %s -1" % kh[:16])
+    print("[+] 已移除设备 %s" % removed[:16] + "..")
+
+def cmd_cleardev(args):
+    """清空某张卡密的所有设备（换机用）"""
+    data, sha = load_remote()
+    keys = data["keys"]
+    kh = resolve_hash(keys, args.key)
+    if not kh:
+        die("找不到卡密")
+    v = keys[kh]
+    n = len(v.get("devices") or [])
+    v["devices"] = []
+    save_remote(data, sha, "cleardev: %s" % kh[:16])
+    print("[+] 已清空 %d 台设备" % n)
+
+def cmd_mydevices(args):
+    """列出所有卡密的设备绑定情况"""
+    data, _ = load_remote()
+    keys = data.get("keys", {})
+    if not keys:
+        print("[i] 卡密库是空的")
+        return
+
+    print("%-18s %-10s %-8s %s" % ("HASH", "PLAN", "设备", "设备哈希"))
+    print("-" * 78)
+    for kh in sorted(keys):
+        v = keys[kh]
+        devs = v.get("devices") or []
+        mx = int(v.get("max_devices", 1) or 1)
+        if not devs:
+            print("%-18s %-10s %-8s %s" % (kh[:16] + "..", v.get("plan", "basic"),
+                                           "0/%d" % mx, "—"))
+        else:
+            first = devs[0][:16] + ".."
+            print("%-18s %-10s %-8s %s" % (kh[:16] + "..", v.get("plan", "basic"),
+                                           "%d/%d" % (len(devs), mx), first))
+            for d in devs[1:]:
+                print("%-18s %-10s %-8s %s" % ("", "", "", d[:16] + ".."))
 
 def _mutate(args, fn, msg_fmt):
     data, sha = load_remote()
@@ -451,6 +573,26 @@ def main():
     b.add_argument("key")
     b.add_argument("hwid")
     b.set_defaults(fn=cmd_bind)
+
+    dv = sub.add_parser("devices", help="查看某张卡密的设备列表")
+    dv.add_argument("key")
+    dv.set_defaults(fn=cmd_devices)
+
+    ad = sub.add_parser("adddev", help="给卡密添加一个设备")
+    ad.add_argument("key")
+    ad.add_argument("hwid", help="HWID 或 64 位 HWID 哈希")
+    ad.set_defaults(fn=cmd_adddev)
+
+    dd = sub.add_parser("deldev", help="删除卡密的一个设备")
+    dd.add_argument("key")
+    dd.add_argument("device", help="序号（从 1 开始）或哈希前缀")
+    dd.set_defaults(fn=cmd_deldev)
+
+    cd = sub.add_parser("cleardev", help="清空卡密的所有设备")
+    cd.add_argument("key")
+    cd.set_defaults(fn=cmd_cleardev)
+
+    sub.add_parser("mydevices", help="所有卡密的设备绑定情况").set_defaults(fn=cmd_mydevices)
 
     sub.add_parser("migrate", help="旧明文库 → v3 哈希库").set_defaults(fn=cmd_migrate)
     sub.add_parser("export", help="说明：明文无法反推").set_defaults(fn=cmd_export)

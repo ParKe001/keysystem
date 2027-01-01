@@ -1,0 +1,27 @@
+name: sync device reports
+
+on:
+  schedule:
+    # 每 5 分钟拉一次 ntfy 上报（GitHub cron 最小间隔就是 5 分钟）
+    - cron: '*/5 * * * *'
+  workflow_dispatch:   # 也能在 Actions 页面手动触发
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Sync device reports
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 admin/sync_reports.py

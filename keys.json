@@ -1,7 +1,32 @@
 {
   "version": 1,
-  "updated": 1798790564,
-  "keys": {},
+  "updated": 1798790573,
+  "keys": {
+    "U8G3J-RLH29-2X89Z-FMR43": {
+      "plan": "premium",
+      "expires": 1801382573,
+      "hwid": "",
+      "banned": false,
+      "max_devices": 1,
+      "created": 1798790573
+    },
+    "5SUWB-C7M2D-V9P52-7XFDQ": {
+      "plan": "premium",
+      "expires": 1801382573,
+      "hwid": "",
+      "banned": false,
+      "max_devices": 1,
+      "created": 1798790573
+    },
+    "H57CT-SAV6K-MV27D-WFH29": {
+      "plan": "premium",
+      "expires": 1801382573,
+      "hwid": "",
+      "banned": false,
+      "max_devices": 1,
+      "created": 1798790573
+    }
+  },
   "webhook": "",
-  "sig": "8741cc2f8741cc2f"
+  "sig": "e610de47c8868f8f"
 }

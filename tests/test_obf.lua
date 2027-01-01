@@ -22,8 +22,19 @@ print("verify 函数存在: " .. tostring(type(KS.verify)))
 print("getHwid 函数存在: " .. tostring(type(KS.getHwid)))
 
 -- 用解出的模块验签
-local keys = { ["AAAAA-BBBBB"] = {plan="premium", expires=0, hwid="", banned=false, max_devices=1} }
+local keys = { ["AAAAA-BBBBB"] = {plan="premium", expires=0, hwidHash="", banned=false, max_devices=1} }
 local sig = KS.signManifest(KS.buildManifest(keys))
 print("解出模块 sig = " .. sig)
-assert(sig == "f98cdd78708cb5c8", "解出的模块签名不对!")
+
+-- 与源码版比对（不硬编码，避免 manifest 格式变更后失效）
+local f2 = assert(io.open("/storage/emulated/0/keysystem/client/KeySystem.lua"))
+local src2 = f2:read("*a")
+f2:close()
+local cut = src2:find("%-%-%=+  响应解密")
+local head = src2:sub(1, cut - 1)
+local KS2 = assert(load(head .. "\nreturn KeySystem"))()
+local sig2 = KS2.signManifest(KS2.buildManifest(keys))
+print("源码模块 sig = " .. sig2)
+assert(sig == sig2, "混淆版与源码版签名不一致!")
+print("[OK] 混淆壳子解密 + 执行 + 签名 全部正确")
 print("\n[OK] 混淆壳子解密 + 执行 + 签名 全部正确")

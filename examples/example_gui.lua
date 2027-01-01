@@ -118,6 +118,7 @@ local function promptKey(onSubmit)
 					CLOCK_ROLLBACK  = "检测到系统时间异常",
 					OFFLINE_EXPIRED = "离线时间超限，请连接网络",
 					KEY_MISSING     = "请输入卡密",
+					DEVICE_LIMIT    = "该卡密设备数已满",
 					NETWORK         = "网络连接失败",
 				})[err] or tostring(err)
 

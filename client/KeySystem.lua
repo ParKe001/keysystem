@@ -315,97 +315,26 @@ KeySystem.fromHex = fromHex
 
 --===========================  Hook 检测  =============================
 
---[[
-  取函数的源码类型："[C]" = 原生 C 函数，其它 = Lua 函数。
-  兼容 Roblox（debug.info）和标准 Lua（debug.getinfo）。
-  返回 nil 表示无法判定。
-]]
-local function fnSource(fn)
-	if type(fn) ~= "function" then return nil end
-	if not debug then return nil end
-
-	if debug.info then
-		local ok, src = pcall(debug.info, fn, "s")
-		if ok and type(src) == "string" then return src end
-	end
-
-	if debug.getinfo then
-		local ok, info = pcall(debug.getinfo, fn, "S")
-		if ok and type(info) == "table" and type(info.source) == "string" then
-			-- 标准 Lua 的 C 函数 source 以 "=" 开头
-			if info.source:sub(1, 1) == "=" then return "[C]" end
-			return info.source
-		end
-	end
-
-	return nil
-end
-
-local function isNative(fn)
-	if type(fn) ~= "function" then return true end
-
-	local src = fnSource(fn)
-	if src == nil then return true end   -- 无法判定，不误报
-	return src == "[C]"
-end
-
---[[
-  检测函数是否被 hookfunction / hookmetamethod 改过。
-
-  只用高置信度信号 —— 宁可漏报，不能误报卡死自己。
-]]
-local function isHooked(fn)
-	if type(fn) ~= "function" then return false end
-
-	-- 1. 执行器自带检测（最可靠）
-	if isfunctionhooked then
-		local ok, hooked = pcall(isfunctionhooked, fn)
-		if ok and hooked == true then return true end
-	end
-
-	-- 2. 检查函数是否有 __name 被改（hookfunction 后常见特征）
-	--    注意：不能用 debug.info(fn,"n")，C 函数也会返回名字 → 必误报
-
-	return false
-end
-
 function KeySystem.detectSpy()
 	local hits = {}
 
-	-- 1. 函数被 Lua 包装（不是 C 函数了）
-	if game and game.HttpGet and not isNative(game.HttpGet) then
-		hits[#hits + 1] = "game.HttpGet not native"
-	end
-	if HttpGet and not isNative(HttpGet) then
-		hits[#hits + 1] = "HttpGet not native"
-	end
-	if request and not isNative(request) then
-		hits[#hits + 1] = "request not native"
-	end
-	if http_request and not isNative(http_request) then
-		hits[#hits + 1] = "http_request not native"
-	end
-	if http and http.get and not isNative(http.get) then
-		hits[#hits + 1] = "http.get not native"
-	end
+	--[[
+	  只保留「高置信度、绝不误报」的检测。
 
-	-- 2. hookfunction 检测
-	if game and game.HttpGet and isHooked(game.HttpGet) then
-		hits[#hits + 1] = "game.HttpGet hooked"
-	end
-	if request and isHooked(request) then
-		hits[#hits + 1] = "request hooked"
-	end
-	if http_request and isHooked(http_request) then
-		hits[#hits + 1] = "http_request hooked"
-	end
+	  已删除的误报源（都是必然命中）：
+	    · getmetatable(game) ~= nil        → Roblox 的 game 本来就有元表
+	    · debug.info(fn,"n") 有名字         → C 函数也有名字
+	    · 函数非原生（isNative）            → 执行器的 request / HttpGet 本来就是 Lua 包装
+	    · isfolder("CcatSPY")               → 上次跑 dumper 留下的空目录
+	    · loadstring hooked                 → 执行器自己就包装了 loadstring
+	]]
 
-	-- 3. getrenv 对比：全局引用被替换过
+	-- 1. getrenv 对比：全局引用被替换过（最可靠）
 	if getrenv then
 		local ok, renv = pcall(getrenv)
 		if ok and type(renv) == "table" then
 			local rg = renv.game
-			if rg and rg.HttpGet and game.HttpGet ~= rg.HttpGet then
+			if rg and rg.HttpGet and game and game.HttpGet and game.HttpGet ~= rg.HttpGet then
 				hits[#hits + 1] = "game.HttpGet replaced (vs getrenv)"
 			end
 			if renv.request and request and renv.request ~= request then
@@ -414,7 +343,19 @@ function KeySystem.detectSpy()
 		end
 	end
 
-	-- 4. 已知抓包工具的全局变量（精确名，不靠模糊匹配）
+	-- 2. isfunctionhooked（执行器自带，只在真被 hookfunction 过才 true）
+	if isfunctionhooked then
+		if request then
+			local ok, h = pcall(isfunctionhooked, request)
+			if ok and h == true then hits[#hits + 1] = "request hooked" end
+		end
+		if http_request then
+			local ok, h = pcall(isfunctionhooked, http_request)
+			if ok and h == true then hits[#hits + 1] = "http_request hooked" end
+		end
+	end
+
+	-- 3. 已知抓包工具的全局变量（精确名，不靠模糊匹配）
 	local spyNames = {
 		"HTTPSPY_DUMPER", "HttpSpy", "HttpSpyLib", "http_spy", "_HttpSpy",
 		"HttpLogger", "HttpLog", "Sniffer", "_httpspy",
@@ -433,44 +374,19 @@ function KeySystem.detectSpy()
 		end
 	end
 
-	-- 5. 抓包工具写下的目录（CcatSPY / Dumper / HttpSpy）
-	if isfolder then
-		local dirs = { "CcatSPY", "Dumper", "HttpSpy", "HTTPSPY" }
-		for i = 1, #dirs do
-			local ok, isDir = pcall(isfolder, dirs[i])
-			if ok and isDir == true then
-				hits[#hits + 1] = "dir:" .. dirs[i]
-			end
-		end
-	end
-
-	-- 5b. loadstring 被 hook（dumper 抓脚本源码用）
-	if loadstring and not isNative(loadstring) then
-		hits[#hits + 1] = "loadstring not native"
-	end
-	if load and not isNative(load) then
-		hits[#hits + 1] = "load not native"
-	end
-	if isfunctionhooked and loadstring then
-		local ok, h = pcall(isfunctionhooked, loadstring)
-		if ok and h == true then
-			hits[#hits + 1] = "loadstring hooked"
-		end
-	end
-
-	-- 6. 环境里出现了抓包工具特征的全局函数名
+	-- 4. 环境里出现了抓包工具特征的全局函数名
 	for k, v in pairs(env) do
 		if type(k) == "string" and type(v) == "function" then
 			local lk = k:lower()
 			if lk:find("httpspy") or lk:find("http_spy")
 				or lk:find("httplogger") or lk:find("httpsniff")
-				or lk:find("ccatspy") or lk:find("dumper") then
+				or lk:find("ccatspy") then
 				hits[#hits + 1] = "env:" .. k
 			end
 		end
 	end
 
-	-- 7. 抓包工具挂的全局表（HTTPSPY_DUMPER 之类）
+	-- 5. 抓包工具挂的全局表
 	for k, v in pairs(env) do
 		if type(k) == "string" and type(v) == "table" then
 			local lk = k:lower()

@@ -15,7 +15,7 @@ KeySystem Admin CLI  v1.0.0
   python3 keyadmin.py renew <KEY> -d 30
   python3 keyadmin.py bind <KEY> <HWID>
   python3 keyadmin.py unbind <KEY>
-  python3 keyadmin.py webhook <URL>
+  python3 keyadmin.py limit <KEY> <N>
 """
 
 import os
@@ -314,11 +314,15 @@ def cmd_unbind(args):
     save_remote(data, sha, "unbind: " + k)
     print("[+] 已解除 %s 的 HWID 绑定" % k)
 
-def cmd_webhook(args):
+def cmd_limit(args):
     data, sha = load_remote()
-    data["webhook"] = args.url
-    save_remote(data, sha, "webhook set")
-    print("[+] webhook 已设为 " + (args.url or "(清空)"))
+    keys = data["keys"]
+    k = args.key.upper()
+    if k not in keys:
+        die("找不到卡密: " + k)
+    keys[k]["max_devices"] = max(1, args.devices)
+    save_remote(data, sha, "limit: %s -> %d devices" % (k, args.devices))
+    print("[+] %s 设备上限设为 %d" % (k, args.devices))
 
 # ============================  入口  ================================
 
@@ -362,9 +366,10 @@ def main():
     b.add_argument("hwid")
     b.set_defaults(fn=cmd_bind)
 
-    w = sub.add_parser("webhook", help="设置上报 webhook")
-    w.add_argument("url")
-    w.set_defaults(fn=cmd_webhook)
+    w = sub.add_parser("limit", help="设置设备上限")
+    w.add_argument("key")
+    w.add_argument("devices", type=int)
+    w.set_defaults(fn=cmd_limit)
 
     args = p.parse_args()
     args.fn(args)

@@ -147,7 +147,7 @@
       <thead>
         <tr>
           <th>卡密</th><th>套餐</th><th>剩余</th><th>设备</th>
-          <th>状态</th><th>HWID</th><th>操作</th>
+          <th>状态</th><th>设备数</th><th>操作</th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>
@@ -219,13 +219,16 @@ function buildManifest(keys){
   const names = Object.keys(keys).sort();
   return names.map(k => {
     const v = keys[k] || {};
+    const devs = Array.isArray(v.devices) ? v.devices : [];
+    const devStr = devs.length ? devs.map(String).sort().join(",") : "";
     return [
       k,
       String(v.plan || "basic"),
       String(parseInt(v.expires || 0, 10) || 0),
       String(v.hwidHash || ""),
       v.banned ? "true" : "false",
-      String(parseInt(v.max_devices || 1, 10) || 1)
+      String(parseInt(v.max_devices || 1, 10) || 1),
+      devStr
     ].join("|");
   }).join("\n");
 }
@@ -457,8 +460,11 @@ function render(){
       tag = '<span class="tag ok">正常</span>'; left = d + "d"; active++;
     }
 
+    const devs = Array.isArray(v.devices) ? v.devices : [];
     const hh = (v.hwidHash || "").slice(0, 12) || "—";
     const dev = (v.max_devices || 1);
+    const devLabel = `${devs.length}/${dev}`;
+    const devTip = devs.length ? devs.map(d => d.slice(0, 16)).join(" ") : "无设备";
 
     return `<tr>
       <td class="mono" title="${esc(k)}">${esc(k.slice(0, 14))}..</td>
@@ -466,10 +472,13 @@ function render(){
       <td>${left}</td>
       <td>${dev}</td>
       <td>${tag}</td>
-      <td class="mono" style="font-size:11px">${esc(hh)}</td>
+      <td class="mono" title="${esc(devTip)}">${esc(devLabel)}</td>
       <td class="actions">
         <button class="sm ghost" data-act="renew" data-k="${esc(k)}">续30天</button>
         <button class="sm ghost" data-act="limit" data-k="${esc(k)}">设备</button>
+        <button class="sm ghost" data-act="devices" data-k="${esc(k)}">看设备</button>
+        <button class="sm ghost" data-act="adddev" data-k="${esc(k)}">加设备</button>
+        <button class="sm ghost" data-act="cleardev" data-k="${esc(k)}">清设备</button>
         <button class="sm ghost" data-act="bind" data-k="${esc(k)}">绑HWID</button>
         <button class="sm ${v.banned ? "ok" : "danger"}" data-act="${v.banned ? "unban" : "ban"}" data-k="${esc(k)}">${v.banned ? "解封" : "封禁"}</button>
         <button class="sm danger" data-act="del" data-k="${esc(k)}">删</button>
@@ -516,6 +525,48 @@ async function act(actName, key, btn){
       v.max_devices = num;
       await saveKeys("limit " + key + " -> " + num);
       msg(key + " 设备上限 = " + num, "ok");
+    }
+    else if(actName === "devices"){
+      const devs = Array.isArray(v.devices) ? v.devices : [];
+      if(!devs.length){
+        msg("这张卡密还没有绑定设备", "info");
+        return;
+      }
+      const lines = devs.map((d, i) => `${i + 1}. ${d}`);
+      const pick = prompt(
+        `已绑 ${devs.length}/${v.max_devices || 1} 台\n` +
+        lines.join("\n") +
+        `\n\n输入序号删除某个设备（留空 = 不删）:`
+      );
+      if(pick === null || pick.trim() === "") return;
+      const idx = parseInt(pick.trim(), 10) - 1;
+      if(!(idx >= 0 && idx < devs.length)) return msg("序号无效", "err");
+      const removed = devs.splice(idx, 1)[0];
+      v.devices = devs;
+      await saveKeys(`deldev ${key.slice(0, 12)} -1`);
+      msg("已移除设备 " + removed.slice(0, 12) + "..", "ok");
+    }
+    else if(actName === "adddev"){
+      const h = prompt("输入 HWID 或 64 位 HWID 哈希:");
+      if(h === null || !h.trim()) return;
+      const raw = h.trim();
+      const hh = (raw.length === 64 && /^[0-9a-f]+$/i.test(raw))
+        ? raw.toLowerCase()
+        : hwidHash(raw);
+      const devs = Array.isArray(v.devices) ? v.devices.slice() : [];
+      if(devs.includes(hh)) return msg("这个设备已经在列表里了", "info");
+      devs.push(hh);
+      v.devices = devs;
+      await saveKeys(`adddev ${key.slice(0, 12)} +1`);
+      msg("已添加设备 " + hh.slice(0, 12) + "..", "ok");
+    }
+    else if(actName === "cleardev"){
+      const devs = Array.isArray(v.devices) ? v.devices : [];
+      if(!devs.length) return msg("本来就没有设备", "info");
+      if(!confirm(`清空 ${devs.length} 台设备？`)) return;
+      v.devices = [];
+      await saveKeys(`cleardev ${key.slice(0, 12)}`);
+      msg(`已清空 ${devs.length} 台设备`, "ok");
     }
     else if(actName === "bind"){
       const h = prompt("输入 HWID（留空 = 解除绑定）:", "");
@@ -566,6 +617,7 @@ async function doGenerate(){
         plan, expires,
         hwidHash: "", banned: false,
         max_devices: devices,
+        devices: [],
         created: nowSec
       };
       made.push(k);

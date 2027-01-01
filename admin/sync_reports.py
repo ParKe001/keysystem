@@ -61,7 +61,9 @@ def fetch_reports():
         hh = payload.get("hh")
         if not kh or not hh:
             continue
-        out.append({"kh": str(kh), "hh": str(hh), "ts": int(payload.get("ts") or 0)})
+        # v3.10：优先用 ntfy 服务器时间，避免客户端时钟不准
+        ts = int(obj.get("time") or payload.get("ts") or 0)
+        out.append({"kh": str(kh), "hh": str(hh), "ts": ts})
     return out
 
 
@@ -72,6 +74,11 @@ def merge(reports, keys):
         kh, hh = r["kh"], r["hh"]
         v = keys.get(kh)
         if not isinstance(v, dict):
+            continue
+
+        # v3.10：忽略重置之前的旧上报
+        reset_at = int(v.get("devResetAt") or 0)
+        if reset_at and r.get("ts", 0) < reset_at:
             continue
 
         devs = v.get("devices")

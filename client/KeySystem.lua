@@ -1,15 +1,15 @@
 --=====================================================================
---  KeySystem  Client  v1.0.0
+--  KeySystem  Client  v2.0.0
 --  无服务器卡密系统 · Serverless License System
 --
 --  存储后端 : GitHub 仓库 raw 文件 (keys.json)
---  远程增删 : GitHub API 直接改 keys.json，客户端自动同步
+--  远程增删 : GitHub API / Web 面板改 keys.json，客户端自动同步
 --  离线宽限 : 断网可继续使用 N 小时（本地缓存 + 时间回拨检测）
---  硬件绑定 : HWID 绑定 / 多设备额度 / 封禁 / 到期时间
+--  硬件绑定 : HWID 绑定 / 多设备上限 / 封禁 / 到期时间
 --=====================================================================
 
 local KeySystem = {}
-KeySystem._VERSION = "1.0.0"
+KeySystem._VERSION = "2.0.0"
 
 --===========================  配置区  ===============================
 local CFG = {
@@ -17,7 +17,7 @@ local CFG = {
 	repo           = "keysystem",         -- 仓库名
 	branch         = "main",              -- 分支
 	path           = "keys.json",         -- 卡密库路径
-	sigSalt        = "kS7xQ2mV9pLzR4tB",  -- 签名盐（与 admin/keygen.py 一致）
+	sigSalt        = "kS7xQ2mV9pLzR4tB",  -- 签名盐（与 admin/keyadmin.py 一致）
 	cacheFile      = "keysystem_cache.json",
 	offlineGrace   = 12 * 3600,           -- 断网宽限秒数
 	heartbeatEvery = 300,                 -- 心跳重验间隔（秒）
@@ -111,14 +111,14 @@ local function httpGet(url)
 	local ok = pcall(function()
 		local fn = (syn and syn.request) or request or http_request
 		if fn then
-			local r = fn({ Url = url, Method = "GET", Headers = { ["User-Agent"] = "KeySystem/1.0" } })
+			local r = fn({ Url = url, Method = "GET", Headers = { ["User-Agent"] = "KeySystem/2.0" } })
 			if r and r.Body and #tostring(r.Body) > 0 then
 				body = r.Body
 				return
 			end
 		end
 		if http and http.get then
-			body = http.get({ Url = url, Headers = { ["User-Agent"] = "KeySystem/1.0" } }).Body
+			body = http.get({ Url = url, Headers = { ["User-Agent"] = "KeySystem/2.0" } }).Body
 			return
 		end
 		body = game:HttpGet(url)
@@ -208,7 +208,6 @@ end
 
 --===========================  数据加载  ==============================
 
--- 返回: db(表) | nil, 错误码
 local function fetchRemote()
 	local body = httpGet(rawUrl() .. "?t=" .. now())
 	if not body then return nil, "NETWORK" end
@@ -220,7 +219,6 @@ local function fetchRemote()
 		return nil, "PARSE"
 	end
 
-	-- 签名校验（防篡改）
 	if data.sig then
 		local expect = signManifest(buildManifest(data.keys))
 		if expect ~= tostring(data.sig) then
@@ -231,7 +229,6 @@ local function fetchRemote()
 	return data, nil
 end
 
--- 拿到可用的卡密库（远程优先，失败回落缓存）
 local function loadDb()
 	local remote, err = fetchRemote()
 	if remote then
@@ -240,7 +237,6 @@ local function loadDb()
 			sig       = remote.sig,
 			updated   = remote.updated,
 			keys      = remote.keys,
-			webhook   = remote.webhook,
 		})
 		return remote, "REMOTE"
 	end
@@ -264,7 +260,6 @@ local function checkClock()
 	local t = now()
 
 	if stored > 0 and t < stored - 300 then
-		-- 时间被往回拨了
 		return false, t
 	end
 
@@ -275,20 +270,77 @@ local function checkClock()
 	return true, t
 end
 
+--===========================  设备表  ================================
+
+--[[
+  每张卡密一份设备表，记录绑定过的 HWID（上限 = keys.json 里的 max_devices）。
+  文件带签名，随手改会失配 → 当空表处理。
+
+  文件: keysystem_dev_<KEY前8位>.json
+  结构: { "devices": ["hwid1","hwid2"], "sig": "xxxxxxxx" }
+]]
+
+local function devFile(key)
+	return "keysystem_dev_" .. key:sub(1, 8) .. ".json"
+end
+
+local function devSig(key, devices)
+	local sorted = {}
+	for i = 1, #devices do sorted[i] = devices[i] end
+	table.sort(sorted)
+	return signManifest(key .. "|" .. table.concat(sorted, ","))
+end
+
+local function readDevices(key)
+	local raw = fsRead(devFile(key))
+	if not raw then return {} end
+
+	local ok, data = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(raw)
+	end)
+	if not ok or type(data) ~= "table" or type(data.devices) ~= "table" then
+		return {}
+	end
+
+	if data.sig and data.sig ~= devSig(key, data.devices) then
+		return {}
+	end
+
+	local out = {}
+	for i = 1, #data.devices do
+		if type(data.devices[i]) == "string" then
+			out[#out + 1] = data.devices[i]
+		end
+	end
+	return out
+end
+
+local function writeDevices(key, devices)
+	local ok, enc = pcall(function()
+		return game:GetService("HttpService"):JSONEncode({
+			devices = devices,
+			sig     = devSig(key, devices),
+		})
+	end)
+	if ok then fsWrite(devFile(key), enc) end
+end
+
 --===========================  核心验证  ==============================
 
 --[[
   KeySystem.verify(key, opts) -> result, err
 
   result = {
-     valid    = true,
-     key      = "XXXX-...",
-     plan     = "premium",
-     expires  = 1790000000,   -- 0 = 永久
-     days     = 365,          -- 剩余天数 (-1 = 永久)
-     hwid     = "ab12...",
-     source   = "REMOTE" / "CACHE:NETWORK",
-     bound    = true,
+     valid      = true,
+     key        = "XXXX-...",
+     plan       = "premium",
+     expires    = 1790000000,   -- 0 = 永久
+     days       = 365,          -- 剩余天数 (-1 = 永久)
+     hwid       = "ab12...",
+     source     = "REMOTE" / "CACHE:NETWORK",
+     bound      = true,
+     devices    = 1,            -- 当前已绑设备数
+     maxDevices = 3,
   }
 ]]
 function KeySystem.verify(key, opts)
@@ -329,27 +381,39 @@ function KeySystem.verify(key, opts)
 	-- HWID
 	local hwid = getHwid()
 	local bound = false
+	local devCount = 1
+	local maxDevices = tonumber(entry.max_devices) or 1
+	if maxDevices < 1 then maxDevices = 1 end
 
 	if entry.hwid and #tostring(entry.hwid) > 0 then
-		-- 服务端指定了唯一 HWID
+		-- 服务端强制指定的唯一 HWID
 		local expect = tostring(entry.hwid):lower()
 		if expect ~= hwid then
 			return nil, "HWID_MISMATCH"
 		end
 		bound = true
 	elseif CFG.strictHwid and not opts.skipHwid then
-		-- 本地软绑定：首次验证时把 key 绑到当前机器
-		local bindFile = "keysystem_bind_" .. key:sub(1, 8) .. ".txt"
-		local stored = fsRead(bindFile)
-		if stored and #stored > 0 then
-			if stored ~= hwid then
-				return nil, "HWID_MISMATCH"
+		-- 本地设备表：最多 maxDevices 台
+		local devices = readDevices(key)
+
+		local found = false
+		for i = 1, #devices do
+			if devices[i] == hwid then
+				found = true
+				break
 			end
-			bound = true
-		else
-			fsWrite(bindFile, hwid)
-			bound = true
 		end
+
+		if not found then
+			if #devices >= maxDevices then
+				return nil, "DEVICE_LIMIT"
+			end
+			devices[#devices + 1] = hwid
+			writeDevices(key, devices)
+		end
+
+		devCount = #devices
+		bound = true
 	end
 
 	-- 离线宽限
@@ -361,14 +425,16 @@ function KeySystem.verify(key, opts)
 	end
 
 	return {
-		valid   = true,
-		key     = key,
-		plan    = entry.plan or "basic",
-		expires = expires,
-		days    = expires == 0 and -1 or math.floor((expires - t) / 86400),
-		hwid    = hwid,
-		source  = source,
-		bound   = bound,
+		valid      = true,
+		key        = key,
+		plan       = entry.plan or "basic",
+		expires    = expires,
+		days       = expires == 0 and -1 or math.floor((expires - t) / 86400),
+		hwid       = hwid,
+		source     = source,
+		bound      = bound,
+		devices    = devCount,
+		maxDevices = maxDevices,
 	}, nil
 end
 
@@ -377,10 +443,6 @@ end
 local _hbConn
 local _hbAlive = false
 
---[[
-  KeySystem.heartbeat(key, onFail)
-  每 CFG.heartbeatEvery 秒重新验证一次，失败则调用 onFail(reason)
-]]
 function KeySystem.heartbeat(key, onFail)
 	if _hbConn then pcall(function() _hbConn:Disconnect() end) end
 	_hbAlive = true
@@ -406,52 +468,8 @@ function KeySystem.heartbeat(key, onFail)
 	end
 end
 
---===========================  上报（可选）  ==========================
-
-local function report(db, key, event)
-	local url = db and db.webhook
-	if type(url) ~= "string" or #url < 10 then return end
-
-	local lp = game:GetService("Players").LocalPlayer
-	local payload = {
-		content = string.format("**[KeySystem]** `%s` | key=`%s` | hwid=`%s` | plan=%s",
-			tostring(event), tostring(key), getHwid(),
-			tostring((db.keys[key] or {}).plan or "?")),
-		username = "KeySystem",
-		embeds = {{
-			description = string.format("User: **%s** (%s)\nPlace: `%s`\nTime: %s",
-				lp and lp.Name or "?", lp and lp.UserId or 0,
-				tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S")),
-			color = 0x2b2d31,
-		}},
-	}
-
-	local ok, enc = pcall(function()
-		return game:GetService("HttpService"):JSONEncode(payload)
-	end)
-	if not ok then return end
-
-	pcall(function()
-		local fn = (syn and syn.request) or request or http_request
-		if fn then
-			fn({ Url = url, Method = "POST",
-			     Headers = { ["Content-Type"] = "application/json" }, Body = enc })
-		end
-	end)
-end
-
-KeySystem.report = report
-
 --===========================  入口  ==================================
 
---[[
-  KeySystem.init({
-     key      = "XXXX-XXXX-XXXX-XXXX",   -- 可省略，会读 getgenv().KEY / SCRIPT_KEY
-     auto     = true,                     -- 自动启动心跳
-     onValid  = function(info) end,
-     onInvalid= function(reason) end,
-  })
-]]
 function KeySystem.init(opts)
 	opts = opts or {}
 

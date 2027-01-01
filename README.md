@@ -84,18 +84,66 @@ KeySystem.CFG.spyScanEvery   = 3      -- 每 3 秒后台扫一次
 
 自己的文件绝不误删：`keysystem_cache.json` / `keysystem_hwid.txt` / `keysystem_time.txt` / `keysystem_dev_*` / `keysystem_bind_*`。
 
-### 检测的 6 个维度
+### 检测的维度
 
 | # | 检测 | 说明 |
 |---|---|---|
-| 1 | 函数非原生 | `debug.info(fn,"s")` / `debug.getinfo(fn,"S")` 不是 `"[C]"` |
-| 2 | `hookfunction` | `isfunctionhooked()` + 原生函数不该有 Lua 名 |
+| 1 | 函数非原生 | `game.HttpGet` / `request` / `http_request` / `http.get` 不是 `"[C]"` |
+| 2 | `isfunctionhooked` | 执行器自带检测（最可靠） |
 | 3 | `getrenv` 对比 | `game.HttpGet ~= getrenv().game.HttpGet` |
-| 4 | `game` 元表 | `getmetatable(game) ~= nil` |
-| 5 | 已知全局名 | `HttpSpy` / `_HttpSpy` / `HttpLogger` / `Sniffer` … 11 个 |
-| 6 | 环境扫描 | `getfenv()` 里出现名字含 `httpspy`/`httplogger`/`httpsniff` 的函数 |
+| 4 | 已知全局变量 | `HTTPSPY_DUMPER` / `HttpSpy` / `HttpLogger` / `Sniffer` 等 12 个 |
+| 5 | 抓包目录 | `CcatSPY` / `Dumper` / `HttpSpy` / `HTTPSPY` 存在即命中 |
+| 6 | `loadstring` hook | dumper 抓脚本源码用，非原生即命中 |
+| 7 | 环境扫描 | 函数/表名含 `httpspy`/`http_spy`/`httplogger`/`ccatspy`/`dumper` |
 
-**踩到的坑**：原来的 `isNative` 只认 `debug.info`（Roblox 专有）。Lua 5.3 只有 `debug.getinfo`，导致 `isNative` 永远返回 `true`，检测直接失效。v3.1 加了双分支兼容 —— 标准 Lua 里 C 函数的 `source` 以 `=` 开头。
+### 两个误报源（v3.1 的坑，已修）
+
+**① `getmetatable(game)` 判 hook** —— Roblox 里 `game` 本来就有元表，这条**必然误报** → 一执行就卡死。
+
+**② `debug.info(fn, "n")` 有名字就判 hook** —— C 函数也会返回名字（`HttpGet`），**必然误报**。
+
+两条都删了。现在只用高置信度信号 —— **宁可漏报，不能误报卡死自己**。
+
+### 复检确认
+
+检测到后不立刻卡死，先**再扫 2 轮**：
+
+```lua
+for _ = 1, 2 do
+    local still = KeySystem.detectSpy()
+    if not still then return false end   -- 瞬时误报，放过
+end
+```
+
+两轮都命中才执行反制。确认过一次后 `_spyConfirmed = true`，后续直接卡死不再复检。
+
+### 踩到的坑 2：Lua 5.3 没有 `debug.info`
+
+`debug.info` 是 Roblox 专有 API，Lua 5.3 只有 `debug.getinfo`。v3.1 的 `isNative` 里：
+
+```lua
+if not debug or not debug.info then return true end   -- 永远 true！
+```
+
+检测形同虚设。v3.2 加了双分支：
+
+```lua
+if debug.info then ... end
+if debug.getinfo then
+    -- 标准 Lua：C 函数的 source 以 "=" 开头
+    if info.source:sub(1, 1) == "=" then return "[C]" end
+end
+```
+
+### 反制的文件清理范围
+
+| 删 | 不删 |
+|---|---|
+| `*log*.txt` / `*.log` | `keysystem_cache.json` |
+| `*httpspy*` / `*http_spy*` / `*httplog*` | `keysystem_hwid.txt` |
+| `*ccatspy*` / `*dumper*` / `*capture*` | `keysystem_time.txt` |
+| 路径含 `CcatSPY` / `Dumper` / `HttpSpy` 的文件 | `keysystem_dev_*` / `keysystem_bind_*` |
+| 启动后新出现的文件（快照差集） | |
 
 ### 后台扫描
 

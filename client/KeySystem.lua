@@ -701,11 +701,61 @@ local function reportDevice(kh, hh)
 	local tag = kh .. "|" .. hh
 	if _reported[tag] then return end
 	_reported[tag] = true
-
 	local payload = string.format('{"kh":"%s","hh":"%s","ts":%d}', kh, hh, os.time())
 	pcall(function()
 		httpPost("https://ntfy.sh/" .. CFG.reportTopic, payload)
 	end)
+end
+
+--[[
+  v3.9：竞态仲裁。
+
+  服务端 devices 要等 Action 落地（最多 5 分钟）。
+  这段空窗期里，第二台设备也能看到 devices 为空。
+
+  办法：上报后回读主题，看有没有更早的、同一卡密的、不同设备的记录。
+  有 → 说明别人先占了，本机按无卡处理。
+  没有 → 本机是第一台，放行。
+
+  返回 true = 本机是首个；false = 已被别人占用。
+]]
+local function isFirstDevice(kh, hh)
+	if not CFG.reportTopic or CFG.reportTopic == "" then return true end
+
+	local body = httpGet("https://ntfy.sh/" .. CFG.reportTopic .. "/json?poll=1")
+	if not body then return true end   -- 拿不到就当放行，不卡死玩家
+
+	local ok, lines = pcall(function()
+		local out = {}
+		for line in string.gmatch(body, "[^\n]+") do
+			out[#out + 1] = line
+		end
+		return out
+	end)
+	if not ok or type(lines) ~= "table" then return true end
+
+	local hs = game:GetService("HttpService")
+	local earliest, earliestTs = nil, nil
+
+	for i = 1, #lines do
+		local ok2, obj = pcall(function() return hs:JSONDecode(lines[i]) end)
+		if ok2 and type(obj) == "table" and obj.event == "message" and obj.message then
+			local ok3, p = pcall(function() return hs:JSONDecode(obj.message) end)
+			if ok3 and type(p) == "table" and p.kh == kh and type(p.hh) == "string" then
+				-- 用 ntfy 的服务器时间排序，避免客户端时钟不准
+				local ts = tonumber(obj.time) or tonumber(p.ts) or 0
+				if not earliestTs or ts < earliestTs then
+					earliestTs = ts
+					earliest = p.hh
+				end
+			end
+		end
+	end
+
+	if earliest and earliest ~= hh then
+		return false   -- 别人先上报了
+	end
+	return true
 end
 
 --===========================  文件系统  ==============================
@@ -928,13 +978,10 @@ local function writeLocalDevices(kh, devices)
 	if ok then fsWrite(devFile(kh), enc) end
 end
 
--- 取设备表：服务端优先，没有就退回本地缓存
+-- 取设备表：只认服务端（v3.9）
+-- 本地缓存只用于离线容错，不再当作绑定依据。
 local function readDevices(kh, entry)
-	local sd = serverDevices(entry)
-	if #sd > 0 then
-		return sd
-	end
-	return readLocalDevices(kh)
+	return serverDevices(entry)
 end
 
 local function writeDevices(kh, devices)
@@ -1000,23 +1047,38 @@ function KeySystem.verify(key, opts)
 		end
 		bound = true
 	elseif CFG.strictHwid and not opts.skipHwid then
+		--[[
+		  v3.9：服务端设备表是唯一权威。
+
+		  三种情况：
+		    1. 服务端 devices 为空 —— 没人用过。上报本机哈希，放行。
+		       绑定由 GitHub Action 在 5 分钟内落地。
+		    2. 服务端 devices 里有本机 —— 已绑定，放行。
+		    3. 服务端 devices 里有别人 —— 已绑给别人，按无卡处理。
+		]]
 		local devices = readDevices(kh, entry)
 
-		local found = false
-		for i = 1, #devices do
-			if devices[i] == hh then
-				found = true
-				break
-			end
-		end
-
-		if not found then
-			if #devices >= maxDevices then
+		if #devices == 0 then
+			-- 没人用过：先上报，再仲裁，确认本机是第一个
+			reportDevice(kh, hh)
+			if not isFirstDevice(kh, hh) then
+				-- 有更早的上报记录 —— 别人先占了
 				return nil, "DEVICE_LIMIT"
 			end
-			devices[#devices + 1] = hh
+			devices[1] = hh
 			writeDevices(kh, devices)
-			reportDevice(kh, hh)   -- v3.7：上报给面板，管理员能看到
+		else
+			local found = false
+			for i = 1, #devices do
+				if devices[i] == hh then
+					found = true
+					break
+				end
+			end
+			if not found then
+				-- 已被别人绑定 —— 等同于卡密无效
+				return nil, "DEVICE_LIMIT"
+			end
 		end
 
 		devCount = #devices

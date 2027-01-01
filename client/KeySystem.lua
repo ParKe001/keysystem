@@ -40,7 +40,10 @@ local CFG = {
 	offlineGrace   = 12 * 3600,
 	heartbeatEvery = 300,
 	strictHwid     = true,
-	refuseOnSpy    = false,   -- true = 检测到 hook 就拒绝运行
+	refuseOnSpy    = true,    -- 检测到抓包 hook 就拒绝运行
+	freezeOnSpy    = true,    -- 检测到就卡死 + 删最近文件
+	spyScanEvery   = 3,       -- 后台每 N 秒扫一次
+	spyPurgeWindow = 600,     -- 删除 N 秒内创建的文件
 	httpTimeout    = 10,
 }
 KeySystem.CFG = CFG
@@ -312,42 +315,313 @@ KeySystem.fromHex = fromHex
 
 --===========================  Hook 检测  =============================
 
+--[[
+  取函数的源码类型："[C]" = 原生 C 函数，其它 = Lua 函数。
+  兼容 Roblox（debug.info）和标准 Lua（debug.getinfo）。
+  返回 nil 表示无法判定。
+]]
+local function fnSource(fn)
+	if type(fn) ~= "function" then return nil end
+	if not debug then return nil end
+
+	if debug.info then
+		local ok, src = pcall(debug.info, fn, "s")
+		if ok and type(src) == "string" then return src end
+	end
+
+	if debug.getinfo then
+		local ok, info = pcall(debug.getinfo, fn, "S")
+		if ok and type(info) == "table" and type(info.source) == "string" then
+			-- 标准 Lua 的 C 函数 source 以 "=" 开头
+			if info.source:sub(1, 1) == "=" then return "[C]" end
+			return info.source
+		end
+	end
+
+	return nil
+end
+
 local function isNative(fn)
 	if type(fn) ~= "function" then return true end
-	if not debug or not debug.info then return true end
 
-	local ok, src = pcall(debug.info, fn, "s")
-	if not ok or type(src) ~= "string" then return true end
+	local src = fnSource(fn)
+	if src == nil then return true end   -- 无法判定，不误报
 	return src == "[C]"
+end
+
+-- 检测函数是否被 hookfunction / hookmetamethod 之类改过
+local function isHooked(fn)
+	if type(fn) ~= "function" then return false end
+
+	-- 1. 执行器自带检测
+	if isfunctionhooked then
+		local ok, hooked = pcall(isfunctionhooked, fn)
+		if ok and hooked then return true end
+	end
+
+	-- 2. 原生函数不该有 Lua 名字
+	if debug and debug.info then
+		local ok, name = pcall(debug.info, fn, "n")
+		if ok and type(name) == "string" and #name > 0 then
+			return true
+		end
+	end
+
+	return false
 end
 
 function KeySystem.detectSpy()
 	local hits = {}
 
+	-- 1. 函数被 Lua 包装（不是 C 函数了）
 	if game and game.HttpGet and not isNative(game.HttpGet) then
-		hits[#hits + 1] = "game.HttpGet"
+		hits[#hits + 1] = "game.HttpGet not native"
 	end
 	if HttpGet and not isNative(HttpGet) then
-		hits[#hits + 1] = "HttpGet"
+		hits[#hits + 1] = "HttpGet not native"
 	end
 	if request and not isNative(request) then
-		hits[#hits + 1] = "request"
+		hits[#hits + 1] = "request not native"
 	end
 	if http_request and not isNative(http_request) then
-		hits[#hits + 1] = "http_request"
+		hits[#hits + 1] = "http_request not native"
+	end
+	if http and http.get and not isNative(http.get) then
+		hits[#hits + 1] = "http.get not native"
 	end
 
+	-- 2. hookfunction 检测
+	if game and game.HttpGet and isHooked(game.HttpGet) then
+		hits[#hits + 1] = "game.HttpGet hooked"
+	end
+	if request and isHooked(request) then
+		hits[#hits + 1] = "request hooked"
+	end
+	if http_request and isHooked(http_request) then
+		hits[#hits + 1] = "http_request hooked"
+	end
+
+	-- 3. getrenv 对比：全局引用被替换过
 	if getrenv then
 		local ok, renv = pcall(getrenv)
 		if ok and type(renv) == "table" then
 			local rg = renv.game
 			if rg and rg.HttpGet and game.HttpGet ~= rg.HttpGet then
-				hits[#hits + 1] = "game.HttpGet ~= getrenv().game.HttpGet"
+				hits[#hits + 1] = "game.HttpGet replaced (vs getrenv)"
+			end
+			if renv.request and request and renv.request ~= request then
+				hits[#hits + 1] = "request replaced (vs getrenv)"
+			end
+		end
+	end
+
+	-- 4. 元表 hook：game 被套了 __index
+	if getmetatable then
+		local ok, mt = pcall(getmetatable, game)
+		if ok and mt ~= nil then
+			hits[#hits + 1] = "game has metatable"
+		end
+	end
+
+	-- 5. 检查常见的抓包工具全局变量
+	local spyNames = {
+		"HttpSpy", "HttpSpyLib", "http_spy", "_HttpSpy",
+		"HttpLogger", "HttpLog", "Sniffer", "_httpspy",
+		"LogHttp", "httpSpyEnabled", "HTTP_SPY",
+	}
+	for i = 1, #spyNames do
+		local v = rawget and rawget(getfenv and getfenv() or _G, spyNames[i]) or nil
+		if v ~= nil then
+			hits[#hits + 1] = "global:" .. spyNames[i]
+		end
+	end
+
+	-- 6. 环境里出现了异常名字的全局函数（抓包工具的典型命名）
+	if getfenv then
+		local ok, env = pcall(getfenv)
+		if ok and type(env) == "table" then
+			for k, v in pairs(env) do
+				if type(k) == "string" and type(v) == "function" then
+					local lk = k:lower()
+					if lk:find("httpspy") or lk:find("http_spy")
+						or lk:find("httplogger") or lk:find("httpsniff") then
+						hits[#hits + 1] = "env:" .. k
+					end
+				end
 			end
 		end
 	end
 
 	return #hits > 0, hits
+end
+
+--===========================  Spy 反制  ==============================
+
+--[[
+  检测到抓包工具后：
+    1. 删除最近创建的日志文件（HttpSpy 的 log）
+    2. 卡死当前线程
+]]
+
+-- 我们自己的文件，绝不能删
+local OWN_FILES = {
+	"keysystem_cache.json",
+	"keysystem_hwid.txt",
+	"keysystem_time.txt",
+}
+
+local function isOwnFile(name)
+	local base = tostring(name):match("([^/\\]+)$") or tostring(name)
+	for i = 1, #OWN_FILES do
+		if base == OWN_FILES[i] then return true end
+	end
+	if base:find("^keysystem_dev_") then return true end
+	if base:find("^keysystem_bind_") then return true end
+	return false
+end
+
+-- 抓包工具写的日志文件名特征
+local function looksLikeSpyLog(name)
+	local n = tostring(name):lower()
+	if n:find("log") and (n:find("%.txt$") or n:find("%.log$")) then return true end
+	if n:find("httpspy") then return true end
+	if n:find("http_spy") then return true end
+	if n:find("httplog") then return true end
+	if n:find("http_log") then return true end
+	return false
+end
+
+local function workspaceRoot()
+	if getworkspace and pcall(getworkspace) then
+		local ok, ws = pcall(getworkspace)
+		if ok and type(ws) == "string" then return ws end
+	end
+	return ""
+end
+
+-- 递归列出所有文件（listfiles 支持子目录）
+local function listAll(dir, out, depth)
+	out = out or {}
+	depth = depth or 0
+	if depth > 6 then return out end
+	if not listfiles then return out end
+
+	local ok, items = pcall(listfiles, dir or "")
+	if not ok or type(items) ~= "table" then return out end
+
+	for i = 1, #items do
+		local p = items[i]
+		if type(p) == "string" then
+			local isDir = false
+			if isfolder then
+				local okd, d = pcall(isfolder, p)
+				isDir = okd and d == true
+			end
+			if isDir then
+				listAll(p, out, depth + 1)
+			else
+				out[#out + 1] = p
+			end
+		end
+	end
+	return out
+end
+
+local _startSnapshot = nil
+
+local function snapshotFiles()
+	if not listfiles then return end
+	_startSnapshot = {}
+	local all = listAll("", {}, 0)
+	for i = 1, #all do
+		_startSnapshot[all[i]] = true
+	end
+end
+
+--[[
+  删除抓包日志：
+    - 匹配日志文件名特征的
+    - 启动后新出现的（快照差集）
+  返回删除数量
+]]
+function KeySystem.purgeRecentFiles()
+	if not delfile then return 0 end
+
+	local removed = 0
+	local all = listAll("", {}, 0)
+
+	for i = 1, #all do
+		local path = all[i]
+		local base = tostring(path):match("([^/\\]+)$") or tostring(path)
+
+		if not isOwnFile(base) then
+			local isNew = _startSnapshot and not _startSnapshot[path]
+			local isLog = looksLikeSpyLog(base)
+
+			if isNew or isLog then
+				local ok = pcall(delfile, path)
+				if ok then removed = removed + 1 end
+			end
+		end
+	end
+
+	return removed
+end
+
+-- 卡死当前线程（不可恢复）
+local function freezeForever()
+	while true do end
+end
+
+--[[
+  抓包工具被检测到时的统一处理
+  返回 true 表示已触发反制（调用方应立即 return）
+]]
+function KeySystem.onSpyDetected(hits)
+	if not CFG.freezeOnSpy then return false end
+
+	-- 先删日志，再卡死
+	pcall(KeySystem.purgeRecentFiles)
+
+	-- 尝试结束会话
+	pcall(function()
+		if game and game.Shutdown then game:Shutdown() end
+	end)
+	pcall(function()
+		local pl = game:GetService("Players")
+		if pl and pl.LocalPlayer then pl.LocalPlayer:Kick("spy") end
+	end)
+
+	-- 无限循环卡死
+	freezeForever()
+	return true
+end
+
+--===========================  后台扫描  ==============================
+
+local _spyScanRunning = false
+
+function KeySystem.startSpyWatch()
+	if _spyScanRunning then return end
+	if not (task and task.spawn) then return end
+	_spyScanRunning = true
+
+	snapshotFiles()
+
+	task.spawn(function()
+		while _spyScanRunning do
+			local spied, hits = KeySystem.detectSpy()
+			if spied then
+				KeySystem.onSpyDetected(hits)
+				return
+			end
+			task.wait(CFG.spyScanEvery)
+		end
+	end)
+end
+
+function KeySystem.stopSpyWatch()
+	_spyScanRunning = false
 end
 
 --===========================  HTTP  ==================================
@@ -613,8 +887,11 @@ function KeySystem.verify(key, opts)
 	end
 
 	if CFG.refuseOnSpy then
-		local spied = KeySystem.detectSpy()
+		local spied, hits = KeySystem.detectSpy()
 		if spied then
+			if CFG.freezeOnSpy then
+				KeySystem.onSpyDetected(hits)
+			end
 			return nil, "SPY_DETECTED"
 		end
 	end
@@ -751,6 +1028,7 @@ function KeySystem.init(opts)
 				if getgenv then getgenv().KEY_VERIFIED = false end
 				if opts.onInvalid then pcall(opts.onInvalid, reason) end
 			end)
+			KeySystem.startSpyWatch()
 		end
 		if opts.onValid then pcall(opts.onValid, res) end
 		return res, nil

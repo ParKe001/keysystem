@@ -67,6 +67,26 @@
   .tag.bad{background:rgba(248,81,73,.2);color:var(--bad)}
   .tag.warn{background:rgba(210,153,34,.2);color:var(--warn)}
   .actions{display:flex;gap:4px;flex-wrap:wrap}
+
+  /* 复制按钮 */
+  button.cp{
+    padding:2px 7px;font-size:11px;line-height:1.4;
+    background:#21262d;border:1px solid #30363d;color:#8b949e;
+    border-radius:4px;cursor:pointer;margin-left:6px;
+    vertical-align:middle;white-space:nowrap;
+  }
+  button.cp:hover{background:#30363d;color:#e6edf3;border-color:#484f58}
+  button.cp.done{background:#1f6feb33;color:#58a6ff;border-color:#1f6feb}
+
+  /* 卡密列：哈希 + 复制 */
+  .keycell{white-space:nowrap}
+  .keycell .plain{color:#7ee787;font-weight:600}
+
+  /* 设备列：每台一行 */
+  .devcell{min-width:190px}
+  .devrow{display:flex;align-items:center;gap:2px;padding:1px 0;white-space:nowrap}
+  .devrow .mono{font-size:11px;color:#8b949e}
+  .dim{color:#484f58;font-size:12px}
   .out{
     background:#0d1117;border:1px solid var(--border);border-radius:6px;
     padding:12px;font-family:ui-monospace,monospace;font-size:12px;
@@ -146,8 +166,8 @@
     <table id="tbl">
       <thead>
         <tr>
-          <th>卡密</th><th>套餐</th><th>剩余</th><th>设备</th>
-          <th>状态</th><th>设备数</th><th>操作</th>
+          <th>卡密</th><th>套餐</th><th>剩余</th><th>上限</th>
+          <th>状态</th><th>设备码</th><th>操作</th>
         </tr>
       </thead>
       <tbody id="tbody"></tbody>
@@ -428,6 +448,33 @@ async function saveKeys(commitMsg){
   state.legacy = false;
 }
 
+/* ---------------- 明文卡密映射 ---------------- */
+
+/* 库里只存哈希，明文只在生成那一刻出现。
+   面板把它存在 localStorage，方便以后对照和复制。 */
+
+function plainMap(){
+  try{
+    const raw = localStorage.getItem("ks_plain");
+    const m = raw ? JSON.parse(raw) : {};
+    return (m && typeof m === "object") ? m : {};
+  }catch(e){ return {}; }
+}
+
+function savePlainMap(m){
+  try{ localStorage.setItem("ks_plain", JSON.stringify(m)); }catch(e){}
+}
+
+function rememberPlain(kh, plainKey){
+  const m = plainMap();
+  m[kh] = plainKey;
+  savePlainMap(m);
+}
+
+function getPlain(kh){
+  return plainMap()[kh] || "";
+}
+
 /* ---------------- 渲染 ---------------- */
 
 function render(){
@@ -463,16 +510,31 @@ function render(){
     const devs = Array.isArray(v.devices) ? v.devices : [];
     const hh = (v.hwidHash || "").slice(0, 12) || "—";
     const dev = (v.max_devices || 1);
-    const devLabel = `${devs.length}/${dev}`;
-    const devTip = devs.length ? devs.map(d => d.slice(0, 16)).join(" ") : "无设备";
+
+    // 设备列：列出每个设备哈希（截短显示），每个带复制按钮
+    const devCells = devs.length
+      ? devs.map((d, i) => `
+          <div class="devrow">
+            <span class="mono" title="${esc(d)}">${esc(d.slice(0, 12))}..</span>
+            <button class="cp" data-copy="${esc(d)}" title="复制设备码">复制</button>
+          </div>`).join("")
+      : `<span class="dim">0/${dev}</span>`;
+
+    // 卡密列：优先显示明文，没有明文就显示哈希
+    const plain = getPlain(k);
+    const keyShow = plain || (k.slice(0, 16) + "..");
+    const keyTip = plain ? (plain + "\n" + k) : k;
 
     return `<tr>
-      <td class="mono" title="${esc(k)}">${esc(k.slice(0, 14))}..</td>
+      <td class="mono keycell">
+        <span title="${esc(keyTip)}" class="${plain ? "plain" : ""}">${esc(keyShow)}</span>
+        <button class="cp" data-copy="${esc(plain || k)}" title="${plain ? "复制卡密" : "复制卡密哈希"}">复制</button>
+      </td>
       <td>${esc(v.plan || "basic")}</td>
       <td>${left}</td>
       <td>${dev}</td>
       <td>${tag}</td>
-      <td class="mono" title="${esc(devTip)}">${esc(devLabel)}</td>
+      <td class="devcell">${devCells}</td>
       <td class="actions">
         <button class="sm ghost" data-act="renew" data-k="${esc(k)}">续30天</button>
         <button class="sm ghost" data-act="limit" data-k="${esc(k)}">设备</button>
@@ -480,6 +542,7 @@ function render(){
         <button class="sm ghost" data-act="adddev" data-k="${esc(k)}">加设备</button>
         <button class="sm ghost" data-act="cleardev" data-k="${esc(k)}">清设备</button>
         <button class="sm ghost" data-act="bind" data-k="${esc(k)}">绑HWID</button>
+        <button class="sm ghost" data-act="setplain" data-k="${esc(k)}">填明文</button>
         <button class="sm ${v.banned ? "ok" : "danger"}" data-act="${v.banned ? "unban" : "ban"}" data-k="${esc(k)}">${v.banned ? "解封" : "封禁"}</button>
         <button class="sm danger" data-act="del" data-k="${esc(k)}">删</button>
       </td>
@@ -487,6 +550,44 @@ function render(){
   }).join("");
 
   $("stat").textContent = `· 共 ${keys.length} 张（正常 ${active} / 过期 ${expired} / 封禁 ${banned}）`;
+}
+
+/* ---------------- 复制 ---------------- */
+
+async function copyText(text, btn){
+  let ok = false;
+  try{
+    if(navigator.clipboard && window.isSecureContext){
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  }catch(e){}
+
+  if(!ok){
+    // 回退：临时 textarea + execCommand
+    try{
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+    }catch(e){ ok = false; }
+  }
+
+  if(ok && btn){
+    const old = btn.textContent;
+    btn.textContent = "已复制";
+    btn.classList.add("done");
+    setTimeout(() => {
+      btn.textContent = old;
+      btn.classList.remove("done");
+    }, 1200);
+  } else {
+    msg("复制失败，请手动选中", "err");
+  }
 }
 
 /* ---------------- 操作 ---------------- */
@@ -508,6 +609,8 @@ async function act(actName, key, btn){
     else if(actName === "del"){
       if(!confirm("确定删除 " + key + " ?")) return;
       delete state.keys[key];
+      const pm = plainMap();
+      if(pm[key]){ delete pm[key]; savePlainMap(pm); }
       await saveKeys("del " + key);
       msg("已删除 " + key, "ok");
     }
@@ -534,12 +637,27 @@ async function act(actName, key, btn){
       }
       const lines = devs.map((d, i) => `${i + 1}. ${d}`);
       const pick = prompt(
-        `已绑 ${devs.length}/${v.max_devices || 1} 台\n` +
+        `已绑 ${devs.length}/${v.max_devices || 1} 台\n\n` +
         lines.join("\n") +
-        `\n\n输入序号删除某个设备（留空 = 不删）:`
+        `\n\n输入序号删除某个设备（留空 = 不删）\n` +
+        `输入 c1 / c2 ... 复制对应设备码`
       );
       if(pick === null || pick.trim() === "") return;
-      const idx = parseInt(pick.trim(), 10) - 1;
+
+      const t = pick.trim().toLowerCase();
+      const m = t.match(/^c(\d+)$/);
+      if(m){
+        const i = parseInt(m[1], 10) - 1;
+        if(i >= 0 && i < devs.length){
+          await copyText(devs[i], null);
+          msg("已复制设备码 " + devs[i].slice(0, 12) + "..", "ok");
+        } else {
+          msg("序号无效", "err");
+        }
+        return;
+      }
+
+      const idx = parseInt(t, 10) - 1;
       if(!(idx >= 0 && idx < devs.length)) return msg("序号无效", "err");
       const removed = devs.splice(idx, 1)[0];
       v.devices = devs;
@@ -567,6 +685,15 @@ async function act(actName, key, btn){
       v.devices = [];
       await saveKeys(`cleardev ${key.slice(0, 12)}`);
       msg(`已清空 ${devs.length} 台设备`, "ok");
+    }
+    else if(actName === "setplain"){
+      const h = prompt("输入这张卡密的明文（用于显示和复制）:");
+      if(h === null || !h.trim()) return;
+      const pk = h.trim().toUpperCase();
+      if(keyHash(pk) !== key) return msg("明文与哈希不匹配，拒绝写入", "err");
+      rememberPlain(key, pk);
+      render();
+      msg("已记录明文 " + pk, "ok");
     }
     else if(actName === "bind"){
       const h = prompt("输入 HWID（留空 = 解除绑定）:", "");
@@ -621,6 +748,7 @@ async function doGenerate(){
         created: nowSec
       };
       made.push(k);
+      rememberPlain(kh, k);   // 明文存进 localStorage，方便以后对照
     }
 
     await saveKeys(`gen +${count} (${plan}/${days}d)`);
@@ -668,6 +796,11 @@ $("btnForget").addEventListener("click", () => {
 $("btnGen").addEventListener("click", doGenerate);
 
 $("tbody").addEventListener("click", e => {
+  const cp = e.target.closest("button[data-copy]");
+  if(cp){
+    copyText(cp.dataset.copy, cp);
+    return;
+  }
   const btn = e.target.closest("button[data-act]");
   if(!btn) return;
   act(btn.dataset.act, btn.dataset.k, btn);

@@ -127,6 +127,7 @@
   <div class="row" style="margin-bottom:0">
     <div>
       <button id="btnConnect">连接并加载</button>
+      <button id="btnSyncNow" class="ghost">立即同步设备</button>
       <button id="btnForget" class="ghost">清除本地 Token</button>
     </div>
   </div>
@@ -845,6 +846,36 @@ $("btnForget").addEventListener("click", () => {
   localStorage.removeItem("ks_branch");
   $("token").value = "";
   msg("已清除本地 Token", "info");
+});
+$("btnSyncNow").addEventListener("click", async function(){
+  if(!state.token) return msg("先连接仓库", "err");
+  await withBusy(this, async () => {
+    try{
+      // 按文件名找 workflow（不硬编码 id）
+      const wf = await gh("GET", `/repos/${state.owner}/${state.repo}/actions/workflows`);
+      const hit = (wf.workflows || []).find(w =>
+        (w.path || "").indexOf("sync-devices") >= 0);
+
+      if(!hit) return msg("找不到 sync-devices.yml，检查仓库里是否有这个 workflow", "err");
+
+      await gh("POST",
+        `/repos/${state.owner}/${state.repo}/actions/workflows/${hit.id}/dispatches`,
+        { ref: state.branch });
+
+      msg("已触发同步，约 30 秒后刷新看结果", "ok");
+
+      // 30 秒后自动重载
+      setTimeout(async () => {
+        try{
+          await loadKeys();
+          render();
+          msg("已重新加载", "info");
+        }catch(e){}
+      }, 30000);
+    }catch(e){
+      msg("触发失败: " + e.message, "err");
+    }
+  });
 });
 $("btnGen").addEventListener("click", doGenerate);
 

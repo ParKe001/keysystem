@@ -719,8 +719,9 @@ end
 
   返回 true = 本机是首个；false = 已被别人占用。
 ]]
-local function isFirstDevice(kh, hh)
+local function isFirstDevice(kh, hh, resetAt)
 	if not CFG.reportTopic or CFG.reportTopic == "" then return true end
+	resetAt = tonumber(resetAt) or 0
 
 	local body = httpGet("https://ntfy.sh/" .. CFG.reportTopic .. "/json?poll=1")
 	if not body then return true end   -- 拿不到就当放行，不卡死玩家
@@ -744,9 +745,12 @@ local function isFirstDevice(kh, hh)
 			if ok3 and type(p) == "table" and p.kh == kh and type(p.hh) == "string" then
 				-- 用 ntfy 的服务器时间排序，避免客户端时钟不准
 				local ts = tonumber(obj.time) or tonumber(p.ts) or 0
-				if not earliestTs or ts < earliestTs then
-					earliestTs = ts
-					earliest = p.hh
+				-- v3.10：忽略重置之前的旧上报
+				if ts >= resetAt then
+					if not earliestTs or ts < earliestTs then
+						earliestTs = ts
+						earliest = p.hh
+					end
 				end
 			end
 		end
@@ -1061,7 +1065,7 @@ function KeySystem.verify(key, opts)
 		if #devices == 0 then
 			-- 没人用过：先上报，再仲裁，确认本机是第一个
 			reportDevice(kh, hh)
-			if not isFirstDevice(kh, hh) then
+			if not isFirstDevice(kh, hh, entry.devResetAt) then
 				-- 有更早的上报记录 —— 别人先占了
 				return nil, "DEVICE_LIMIT"
 			end

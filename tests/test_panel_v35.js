@@ -55,18 +55,14 @@ console.log("\n=== 8. 看设备弹窗支持复制 ===");
 check("弹窗支持 c1/c2 复制", /\^c\(\\d\+\)\$/.test(html));
 check("弹窗提示可复制", /输入 c1 \/ c2/.test(html));
 
-console.log("\n=== 9. 设备上报拉取 ===");
-check("有 fetchDeviceReports", /async function fetchDeviceReports\(/.test(html));
-check("REPORT_TOPIC 与客户端一致", /ks_dev_9911_parke001/.test(html));
-check("ntfy 轮询 URL", /ntfy\.sh\/\$\{REPORT_TOPIC\}\/json\?poll=1/.test(html));
-check("解析 event=message", /obj\.event !== "message"/.test(html));
-check("解析 payload.kh/hh", /!payload \|\| !payload\.kh \|\| !payload\.hh/.test(html));
-check("去重：已在列表就跳过", /if\(devs\.includes\(hh\)\) continue/.test(html));
-check("满了不加", /if\(devs\.length >= mx\) continue/.test(html));
-check("拉取后保存 keys", /await saveKeys\(`pull device reports/.test(html));
-check("有拉设备按钮", /id="btnPullDev"/.test(html));
-check("按钮事件已绑定", /\$\("btnPullDev"\)\.addEventListener/.test(html));
-check("按钮提示先连接", /if\(!state\.token\) return msg\("先连接仓库"/.test(html));
+console.log("\n=== 9. 设备自动绑定（v3.8：改由 Action 定时跑）===");
+check("面板已移除 fetchDeviceReports", !/async function fetchDeviceReports\(/.test(html));
+check("面板已移除拉设备按钮", !/id="btnPullDev"/.test(html));
+check("面板已移除按钮事件", !/\$\("btnPullDev"\)\.addEventListener/.test(html));
+check("有重置设备按钮", /data-act="cleardev"[^>]*>重置设备/.test(html));
+check("无「清设备」旧文案", !/>清设备</.test(html));
+check("注释说明 Action 自动跑", /sync-devices\.yml/.test(html));
+check("注释说明只记第一次", /只记第一次使用的设备/.test(html));
 
 console.log("\n=== 10. 函数可运行性 ===");
 // 抽出纯逻辑段测试 plainMap 逻辑

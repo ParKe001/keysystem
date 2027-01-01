@@ -409,8 +409,11 @@ def cmd_cleardev(args):
     v = keys[kh]
     n = len(v.get("devices") or [])
     v["devices"] = []
+    # v3.10：记下重置时间，客户端仲裁时忽略这之前的旧上报
+    v["devResetAt"] = int(time.time())
     save_remote(data, sha, "cleardev: %s" % kh[:16])
     print("[+] 已清空 %d 台设备" % n)
+    print("[+] 重置时间 %d（旧上报会被忽略）" % v["devResetAt"])
 
 def cmd_mydevices(args):
     """列出所有卡密的设备绑定情况"""

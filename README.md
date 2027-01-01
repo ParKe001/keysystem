@@ -84,25 +84,39 @@ KeySystem.CFG.spyScanEvery   = 3      -- 每 3 秒后台扫一次
 
 自己的文件绝不误删：`keysystem_cache.json` / `keysystem_hwid.txt` / `keysystem_time.txt` / `keysystem_dev_*` / `keysystem_bind_*`。
 
-### 检测的维度
+### 检测的维度（v3.3 精简后）
 
 | # | 检测 | 说明 |
 |---|---|---|
-| 1 | 函数非原生 | `game.HttpGet` / `request` / `http_request` / `http.get` 不是 `"[C]"` |
-| 2 | `isfunctionhooked` | 执行器自带检测（最可靠） |
-| 3 | `getrenv` 对比 | `game.HttpGet ~= getrenv().game.HttpGet` |
-| 4 | 已知全局变量 | `HTTPSPY_DUMPER` / `HttpSpy` / `HttpLogger` / `Sniffer` 等 12 个 |
-| 5 | 抓包目录 | `CcatSPY` / `Dumper` / `HttpSpy` / `HTTPSPY` 存在即命中 |
-| 6 | `loadstring` hook | dumper 抓脚本源码用，非原生即命中 |
-| 7 | 环境扫描 | 函数/表名含 `httpspy`/`http_spy`/`httplogger`/`ccatspy`/`dumper` |
+| 1 | `getrenv` 对比 | `game.HttpGet ~= getrenv().game.HttpGet`（最可靠） |
+| 2 | `isfunctionhooked` | 执行器自带，只在真被 `hookfunction` 过才 true |
+| 3 | 已知全局变量 | `HTTPSPY_DUMPER` / `HttpSpy` / `HttpLogger` / `Sniffer` 等 13 个精确名 |
+| 4 | 环境函数名 | 函数名含 `httpspy`/`http_spy`/`httplogger`/`httpsniff`/`ccatspy` |
+| 5 | 环境表名 | 表名含 `httpspy`/`ccatspy` |
 
-### 两个误报源（v3.1 的坑，已修）
+### 五个误报源（v3.1/v3.2 的坑，v3.3 全部删除）
 
-**① `getmetatable(game)` 判 hook** —— Roblox 里 `game` 本来就有元表，这条**必然误报** → 一执行就卡死。
+| 误报源 | 为什么必然命中 |
+|---|---|
+| `getmetatable(game) ~= nil` | Roblox 的 `game` **本来就有元表**（`__index` 提供 `GetService`） |
+| `debug.info(fn,"n")` 有名字 | C 函数也有名字，`debug.info(print,"n")` → `"print"` |
+| `isNative` 判函数非原生 | **执行器的 `request` / `HttpGet` 本来就是 Lua 包装函数** |
+| `isfolder("CcatSPY")` | 上次跑 dumper 留下的空目录还在 |
+| `loadstring` 被 hook | 执行器自己就包装了 `loadstring` |
 
-**② `debug.info(fn, "n")` 有名字就判 hook** —— C 函数也会返回名字（`HttpGet`），**必然误报**。
+**前三条 = 一执行就卡死。** 全部删掉。现在只用高置信度信号 —— **宁可漏报，不能误报卡死自己**。
 
-两条都删了。现在只用高置信度信号 —— **宁可漏报，不能误报卡死自己**。
+### 代价：有些检测变弱了
+
+删掉 `isNative` 之后，如果 httpspy 用 `hookfunction` 替换了 `request`，而执行器没提供 `isfunctionhooked`，就**检测不到**了。
+
+剩下的可靠信号是：
+
+- `getrenv` 对比 —— hook 后引用会变，这条最靠谱
+- `HTTPSPY_DUMPER` 等全局变量 —— dumper 会挂
+- `isfunctionhooked` —— 执行器给了就最准
+
+如果还需要更激进，把 `KeySystem.CFG.freezeOnSpy` 保持 `true`，但别再加会误报的检测了。
 
 ### 复检确认
 
@@ -116,24 +130,6 @@ end
 ```
 
 两轮都命中才执行反制。确认过一次后 `_spyConfirmed = true`，后续直接卡死不再复检。
-
-### 踩到的坑 2：Lua 5.3 没有 `debug.info`
-
-`debug.info` 是 Roblox 专有 API，Lua 5.3 只有 `debug.getinfo`。v3.1 的 `isNative` 里：
-
-```lua
-if not debug or not debug.info then return true end   -- 永远 true！
-```
-
-检测形同虚设。v3.2 加了双分支：
-
-```lua
-if debug.info then ... end
-if debug.getinfo then
-    -- 标准 Lua：C 函数的 source 以 "=" 开头
-    if info.source:sub(1, 1) == "=" then return "[C]" end
-end
-```
 
 ### 反制的文件清理范围
 

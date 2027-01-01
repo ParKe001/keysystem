@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KeySystem 管理面板</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --border:#30363d;
+    --text:#e6edf3; --dim:#8b949e; --accent:#2f81f7;
+    --ok:#3fb950; --warn:#d29922; --bad:#f85149;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--text);
+    font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    padding:16px; max-width:1100px; margin:0 auto;
+  }
+  h1{font-size:20px;margin-bottom:4px}
+  .sub{color:var(--dim);font-size:12px;margin-bottom:20px}
+  .card{
+    background:var(--panel); border:1px solid var(--border);
+    border-radius:8px; padding:16px; margin-bottom:16px;
+  }
+  .card h2{font-size:14px;color:var(--dim);margin-bottom:12px;font-weight:600}
+  label{display:block;font-size:12px;color:var(--dim);margin-bottom:4px}
+  input,select,textarea{
+    width:100%; background:#0d1117; border:1px solid var(--border);
+    border-radius:6px; padding:8px 10px; color:var(--text);
+    font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;
+  }
+  input:focus,select:focus{outline:none;border-color:var(--accent)}
+  .row{display:flex;gap:10px;margin-bottom:12px}
+  .row > div{flex:1}
+  button{
+    background:var(--accent); color:#fff; border:none; border-radius:6px;
+    padding:9px 16px; font-size:13px; font-weight:600; cursor:pointer;
+    font-family:inherit;
+  }
+  button:hover{filter:brightness(1.15)}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--border);color:var(--text)}
+  button.danger{background:var(--bad)}
+  button.ok{background:var(--ok)}
+  button.sm{padding:5px 10px;font-size:12px}
+  .msg{
+    padding:8px 12px;border-radius:6px;font-size:12px;margin-bottom:12px;
+    display:none;
+  }
+  .msg.show{display:block}
+  .msg.err{background:rgba(248,81,73,.15);color:var(--bad);border:1px solid var(--bad)}
+  .msg.ok{background:rgba(63,185,80,.15);color:var(--ok);border:1px solid var(--ok)}
+  .msg.info{background:rgba(47,129,247,.15);color:var(--accent);border:1px solid var(--accent)}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{
+    text-align:left;padding:8px 6px;color:var(--dim);font-weight:600;
+    border-bottom:1px solid var(--border);white-space:nowrap;
+  }
+  td{padding:8px 6px;border-bottom:1px solid #21262d;vertical-align:middle}
+  tr:hover td{background:#1c2128}
+  .mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  .tag{
+    display:inline-block;padding:2px 7px;border-radius:10px;
+    font-size:11px;font-weight:600;
+  }
+  .tag.ok{background:rgba(63,185,80,.2);color:var(--ok)}
+  .tag.bad{background:rgba(248,81,73,.2);color:var(--bad)}
+  .tag.warn{background:rgba(210,153,34,.2);color:var(--warn)}
+  .actions{display:flex;gap:4px;flex-wrap:wrap}
+  .out{
+    background:#0d1117;border:1px solid var(--border);border-radius:6px;
+    padding:12px;font-family:ui-monospace,monospace;font-size:12px;
+    white-space:pre-wrap;word-break:break-all;max-height:240px;overflow:auto;
+    display:none;
+  }
+  .out.show{display:block}
+  .empty{color:var(--dim);text-align:center;padding:32px;font-size:13px}
+  .hint{font-size:11px;color:var(--dim);margin-top:6px}
+</style>
+</head>
+<body>
+
+<h1>KeySystem 管理面板</h1>
+<div class="sub">无服务器卡密系统 · 所有操作直连 GitHub API · token 只存在本机浏览器</div>
+
+<div id="msg" class="msg"></div>
+
+<!-- 连接 -->
+<div class="card">
+  <h2>连接</h2>
+  <div class="row">
+    <div>
+      <label>仓库 (owner/repo)</label>
+      <input id="repo" value="ParKe001/keysystem" placeholder="owner/repo">
+    </div>
+    <div style="max-width:140px">
+      <label>分支</label>
+      <input id="branch" value="main">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>GitHub Token (需要 repo 权限)</label>
+      <input id="token" type="password" placeholder="ghp_xxxxxxxxxxxx">
+    </div>
+  </div>
+  <div class="row" style="margin-bottom:0">
+    <div>
+      <button id="btnConnect">连接并加载</button>
+      <button id="btnForget" class="ghost">清除本地 Token</button>
+    </div>
+  </div>
+  <div class="hint">Token 保存在 localStorage，不会发送到除 api.github.com 以外的任何地方。</div>
+</div>
+
+<!-- 生成 -->
+<div class="card">
+  <h2>生成卡密</h2>
+  <div class="row">
+    <div style="max-width:100px">
+      <label>数量</label>
+      <input id="genCount" type="number" value="5" min="1" max="500">
+    </div>
+    <div style="max-width:130px">
+      <label>有效期(天)</label>
+      <input id="genDays" type="number" value="30" min="0">
+    </div>
+    <div style="max-width:150px">
+      <label>套餐名</label>
+      <input id="genPlan" value="premium">
+    </div>
+    <div style="max-width:110px">
+      <label>设备上限</label>
+      <input id="genDevices" type="number" value="1" min="1">
+    </div>
+  </div>
+  <button id="btnGen">生成</button>
+  <div class="hint">有效期填 0 = 永久卡</div>
+  <div id="genOut" class="out"></div>
+</div>
+
+<!-- 卡密列表 -->
+<div class="card">
+  <h2>卡密列表 <span id="stat" style="font-weight:400"></span></h2>
+  <div style="overflow-x:auto">
+    <table id="tbl">
+      <thead>
+        <tr>
+          <th>卡密</th><th>套餐</th><th>剩余</th><th>设备</th>
+          <th>状态</th><th>HWID</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+  <div id="empty" class="empty">未连接 · 输入 token 后点「连接并加载」</div>
+</div>
+
+<script>
+"use strict";
+
+const API = "https://api.github.com";
+const SALT = "kS7xQ2mV9pLzR4tB";  // 必须与 client/KeySystem.lua 一致
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+let state = { token:"", owner:"", repo:"", branch:"main", sha:null, keys:{} };
+
+/* ---------------- 工具 ---------------- */
+
+const $ = id => document.getElementById(id);
+
+function msg(text, kind="info"){
+  const el = $("msg");
+  el.textContent = text;
+  el.className = "msg show " + kind;
+  clearTimeout(msg._t);
+  msg._t = setTimeout(() => el.className = "msg", 5000);
+}
+
+function esc(s){
+  return String(s).replace(/[&<>"']/g, c =>
+    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':""","'":"&#39;"}[c]));
+}
+
+/* ---------------- 签名（与客户端一致） ---------------- */
+
+function mul32(a, b){
+  const a1 = a & 0xFFFF, a2 = (a >>> 16) & 0xFFFF;
+  const b1 = b & 0xFFFF, b2 = (b >>> 16) & 0xFFFF;
+  const low = a1 * b1;
+  const mid = ((a1 * b2) & 0xFFFF) + ((a2 * b1) & 0xFFFF);
+  return ((low + (mid & 0xFFFF) * 65536) >>> 0);
+}
+
+function fnv1a32(str){
+  const bytes = new TextEncoder().encode(str);
+  let h = 2166136261;
+  for(const b of bytes){
+    h = (h ^ b) >>> 0;
+    h = mul32(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function hex8(n){ return (n >>> 0).toString(16).padStart(8, "0"); }
+
+function buildManifest(keys){
+  const names = Object.keys(keys).sort();
+  return names.map(k => {
+    const v = keys[k] || {};
+    return [
+      k,
+      String(v.plan || "basic"),
+      String(parseInt(v.expires || 0, 10) || 0),
+      String(v.hwid || ""),
+      v.banned ? "true" : "false",
+      String(parseInt(v.max_devices || 1, 10) || 1)
+    ].join("|");
+  }).join("\n");
+}
+
+function signManifest(m){
+  return hex8(fnv1a32(SALT + m)) + hex8(fnv1a32(m + SALT));
+}
+
+/* ---------------- GitHub API ---------------- */
+
+async function gh(method, path, body){
+  const res = await fetch(API + path, {
+    method,
+    headers: {
+      "Authorization": "token " + state.token,
+      "Accept": "application/vnd.github+json",
+      "Content-Type": "application/json"
+    },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch(e){}
+  if(!res.ok) throw new Error(data.message || ("HTTP " + res.status));
+  return data;
+}
+
+async function loadKeys(){
+  const path = `/repos/${state.owner}/${state.repo}/contents/keys.json?ref=${state.branch}`;
+  try{
+    const r = await gh("GET", path);
+    state.sha = r.sha;
+    const raw = decodeURIComponent(escape(atob(r.content.replace(/\n/g, ""))));
+    const data = JSON.parse(raw);
+    state.keys = data.keys || {};
+  }catch(e){
+    if(/404|empty/.test(e.message)){
+      state.sha = null;
+      state.keys = {};
+    } else {
+      throw e;
+    }
+  }
+  render();
+}
+
+async function saveKeys(commitMsg){
+  const payload = {
+    version: 1,
+    updated: Math.floor(Date.now() / 1000),
+    keys: state.keys,
+    sig: signManifest(buildManifest(state.keys))
+  };
+  const content = btoa(unescape(encodeURIComponent(JSON.stringify(payload, null, 2))));
+  const body = {
+    message: commitMsg,
+    content,
+    branch: state.branch
+  };
+  if(state.sha) body.sha = state.sha;
+
+  const r = await gh("PUT", `/repos/${state.owner}/${state.repo}/contents/keys.json`, body);
+  state.sha = r.content.sha;
+}
+
+/* ---------------- 渲染 ---------------- */
+
+function render(){
+  const tbody = $("tbody");
+  const keys = Object.keys(state.keys).sort();
+  $("empty").style.display = keys.length ? "none" : "block";
+  if(!keys.length){
+    $("empty").textContent = "卡密库是空的 · 上面生成几张";
+    tbody.innerHTML = "";
+    $("stat").textContent = "";
+    return;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  let active = 0, banned = 0, expired = 0;
+
+  tbody.innerHTML = keys.map(k => {
+    const v = state.keys[k];
+    const exp = parseInt(v.expires || 0, 10) || 0;
+    let left, tag;
+
+    if(v.banned){
+      tag = '<span class="tag bad">封禁</span>'; left = "-"; banned++;
+    } else if(exp === 0){
+      tag = '<span class="tag ok">永久</span>'; left = "∞"; active++;
+    } else if(exp <= nowSec){
+      tag = '<span class="tag warn">过期</span>'; left = "0d"; expired++;
+    } else {
+      const d = Math.floor((exp - nowSec) / 86400);
+      tag = '<span class="tag ok">正常</span>'; left = d + "d"; active++;
+    }
+
+    const hw = (v.hwid || "").slice(0, 12) || "—";
+    const dev = (v.max_devices || 1);
+
+    return `<tr>
+      <td class="mono">${esc(k)}</td>
+      <td>${esc(v.plan || "basic")}</td>
+      <td>${left}</td>
+      <td>${dev}</td>
+      <td>${tag}</td>
+      <td class="mono" style="font-size:11px">${esc(hw)}</td>
+      <td class="actions">
+        <button class="sm ghost" data-act="renew" data-k="${esc(k)}">续30天</button>
+        <button class="sm ghost" data-act="limit" data-k="${esc(k)}">设备</button>
+        <button class="sm ghost" data-act="bind" data-k="${esc(k)}">绑HWID</button>
+        <button class="sm ${v.banned ? "ok" : "danger"}" data-act="${v.banned ? "unban" : "ban"}" data-k="${esc(k)}">${v.banned ? "解封" : "封禁"}</button>
+        <button class="sm danger" data-act="del" data-k="${esc(k)}">删</button>
+      </td>
+    </tr>`;
+  }).join("");
+
+  $("stat").textContent = `· 共 ${keys.length} 张（正常 ${active} / 过期 ${expired} / 封禁 ${banned}）`;
+}
+
+/* ---------------- 操作 ---------------- */
+
+async function withBusy(btn, fn){
+  if(btn) btn.disabled = true;
+  try{ await fn(); }
+  catch(e){ msg("操作失败: " + e.message, "err"); }
+  finally{ if(btn) btn.disabled = false; }
+}
+
+async function act(actName, key, btn){
+  await withBusy(btn, async () => {
+    const v = state.keys[key];
+    if(!v) throw new Error("找不到卡密");
+
+    if(actName === "ban"){ v.banned = true; await saveKeys("ban " + key); msg("已封禁 " + key, "ok"); }
+    else if(actName === "unban"){ v.banned = false; await saveKeys("unban " + key); msg("已解封 " + key, "ok"); }
+    else if(actName === "del"){
+      if(!confirm("确定删除 " + key + " ?")) return;
+      delete state.keys[key];
+      await saveKeys("del " + key);
+      msg("已删除 " + key, "ok");
+    }
+    else if(actName === "renew"){
+      const base = Math.max(Math.floor(Date.now()/1000), parseInt(v.expires||0,10) || 0);
+      v.expires = base + 30 * 86400;
+      await saveKeys("renew " + key + " +30d");
+      msg(key + " 已续 30 天", "ok");
+    }
+    else if(actName === "limit"){
+      const n = prompt("设备上限 (台):", v.max_devices || 1);
+      if(n === null) return;
+      const num = parseInt(n, 10);
+      if(!(num >= 1)) return msg("必须是 >= 1 的整数", "err");
+      v.max_devices = num;
+      await saveKeys("limit " + key + " -> " + num);
+      msg(key + " 设备上限 = " + num, "ok");
+    }
+    else if(actName === "bind"){
+      const h = prompt("输入 HWID（留空 = 解除绑定）:", v.hwid || "");
+      if(h === null) return;
+      v.hwid = h.trim().toLowerCase();
+      await saveKeys("bind " + key);
+      msg(v.hwid ? (key + " 已绑定 " + v.hwid) : (key + " 已解绑"), "ok");
+    }
+    render();
+  });
+}
+
+/* ---------------- 生成 ---------------- */
+
+function makeKey(){
+  let parts = [];
+  for(let g = 0; g < 4; g++){
+    let s = "";
+    const buf = new Uint32Array(5);
+    crypto.getRandomValues(buf);
+    for(let i = 0; i < 5; i++) s += ALPHABET[buf[i] % ALPHABET.length];
+    parts.push(s);
+  }
+  return parts.join("-");
+}
+
+async function doGenerate(){
+  const count = parseInt($("genCount").value, 10);
+  const days = parseInt($("genDays").value, 10);
+  const plan = $("genPlan").value.trim() || "basic";
+  const devices = parseInt($("genDevices").value, 10) || 1;
+
+  if(!(count >= 1 && count <= 500)) return msg("数量要在 1-500 之间", "err");
+
+  await withBusy($("btnGen"), async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expires = days <= 0 ? 0 : nowSec + days * 86400;
+    const made = [];
+
+    for(let i = 0; i < count; i++){
+      let k;
+      do { k = makeKey(); } while(state.keys[k]);
+      state.keys[k] = {
+        plan, expires,
+        hwid: "", banned: false,
+        max_devices: devices,
+        created: nowSec
+      };
+      made.push(k);
+    }
+
+    await saveKeys(`gen +${count} (${plan}/${days}d)`);
+    render();
+
+    const out = $("genOut");
+    out.className = "out show";
+    out.textContent = made.join("\n");
+    msg(`已生成 ${count} 张 · ${days > 0 ? days + " 天" : "永久"} · ${plan}`, "ok");
+  });
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+$("btnConnect").addEventListener("click", async function(){
+  const repoStr = $("repo").value.trim();
+  if(!/^[^/]+\/[^/]+$/.test(repoStr)) return msg("仓库格式应为 owner/repo", "err");
+
+  state.token = $("token").value.trim();
+  if(!state.token) return msg("请填入 GitHub Token", "err");
+
+  const [owner, repo] = repoStr.split("/");
+  state.owner = owner;
+  state.repo = repo;
+  state.branch = $("branch").value.trim() || "main";
+
+  localStorage.setItem("ks_token", state.token);
+  localStorage.setItem("ks_repo", repoStr);
+  localStorage.setItem("ks_branch", state.branch);
+
+  await withBusy(this, async () => {
+    await loadKeys();
+    msg(`已连接 ${repoStr} · ${Object.keys(state.keys).length} 张卡密`, "ok");
+  });
+});
+
+$("btnForget").addEventListener("click", () => {
+  localStorage.removeItem("ks_token");
+  localStorage.removeItem("ks_repo");
+  localStorage.removeItem("ks_branch");
+  $("token").value = "";
+  msg("已清除本地 Token", "info");
+});
+
+$("btnGen").addEventListener("click", doGenerate);
+
+$("tbody").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-act]");
+  if(!btn) return;
+  act(btn.dataset.act, btn.dataset.k, btn);
+});
+
+/* ---------------- 启动 ---------------- */
+
+(function boot(){
+  const t = localStorage.getItem("ks_token");
+  const r = localStorage.getItem("ks_repo");
+  const b = localStorage.getItem("ks_branch");
+  if(r) $("repo").value = r;
+  if(b) $("branch").value = b;
+  if(t){
+    $("token").value = t;
+    $("btnConnect").click();
+  }
+})();
+</script>
+</body>
+</html>

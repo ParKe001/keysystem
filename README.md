@@ -1,57 +1,145 @@
-# KeySystem v2 — 无服务器卡密系统
+# KeySystem v3 — 无服务器卡密系统 · Anti-HTTP-Spy
 
-不需要服务器。卡密库就是一个 GitHub 仓库里的 JSON 文件，客户端直接读 raw 链接验证，你在手机上改文件就等于远程增删卡密。
+不需要服务器。卡密库在 GitHub 仓库里，客户端读 raw 链接验证。
+
+**v3 的核心改动：抓包也拿不到任何东西。**
+
+---
+
+## 一、为什么 v2 会被 httpspy 打穿
+
+v2 的 `keys.json` 长这样：
+
+```json
+{ "keys": { "U8G3J-RLH29-2X89Z-FMR43": { "plan": "premium", ... } } }
+```
+
+httpspy 挂钩 `game:HttpGet`，把 URL 和响应体整个 dump 出来 —— **所有卡密明文一览无余**。
+
+---
+
+## 二、v3 的三层防护
+
+### 第 1 层：库里只存哈希，卡密永不上网
 
 ```
-ParKe001/keysystem
-├── keys.json                    ← 卡密库（远程改这个）
-├── client/KeySystem.lua         ← 客户端库 v2.0.0
-├── build/KeySystem.enc.lua      ← 混淆版（可选，加密载荷）
-├── admin/keyadmin.py            ← 管理 CLI
-├── admin/panel.html             ← Web 管理面板（浏览器打开）
-├── tools/obfuscate.py           ← 混淆打包器
-├── examples/                    ← 接入示例
-└── tests/                       ← 验证脚本
+用户输入  U8G3J-RLH29-2X89Z-FMR43
+           ↓ 本地 sha256(key + keySalt)
+        6d1c4181de2182110296557d31d61a3ed00507241d73c5c2c35caff00edac730
+           ↓ 拿这个哈希去 keys 表里查
+```
+
+- `keys.json` 里的键是 64 位哈希，不是卡密
+- **用户输入的明文卡密从不经过网络** —— 抓包抓到的请求 URL 里只有 `?t=时间戳`
+- 就算哈希泄露，也无法反推卡密
+
+### 第 2 层：响应整体加密
+
+```json
+{
+  "version": 3,
+  "updated": 1798794170,
+  "sig": "f51767083b82fb10",
+  "keysEnc": "48da7d73297e57eb9f7067690414723766..."
+}
+```
+
+- `keys` 对象 JSON 序列化 → XOR 流加密 → hex 编码 → 存进 `keysEnc`
+- 抓到的就是 1500 多字节的随机 hex
+- 里面看不到 `plan`、`expires`、`premium` 任何一个字
+
+### 第 3 层：Hook 检测
+
+```lua
+KeySystem.detectSpy()  -- → true, {"game.HttpGet", "request"}
+```
+
+- httpspy 这类工具把 `game.HttpGet` / `request` 换成 Lua 包装函数
+- 原生函数是 C 函数，`debug.info(fn, "s")` 返回 `"[C]"`
+- 返回的不是 `"[C]"` → 说明被 Lua 层包了一层 → 有东西在偷看
+- 还会对比 `game.HttpGet` 和 `getrenv().game.HttpGet` 是否同一引用
+
+默认只检测不拦。要硬拦：
+
+```lua
+KeySystem.CFG.refuseOnSpy = true   -- 检测到就返回 SPY_DETECTED
 ```
 
 ---
 
-## 一、卡密库格式
+## 三、抓包对比
+
+**v2 抓到的东西**：
+
+```json
+{"keys":{"U8G3J-RLH29-2X89Z-FMR43":{"plan":"premium","expires":1801382573,"banned":false}}}
+```
+
+**v3 抓到的东西**：
+
+```json
+{"version":3,"updated":1798794170,"sig":"f51767083b82fb10",
+ "keysEnc":"48da7d73297e57eb9f7067690414723766ab2726962567cf18754dbb0c2521ebe5a9c4..."}
+```
+
+`U8G3J` → 不存在
+`premium` → 不存在
+`expires` → 不存在
+`plan` → 不存在
+
+实测确认（`tests/test_v3_e2e.py` 第 5 节）。
+
+---
+
+## 四、卡密库格式
 
 ```json
 {
-  "version": 1,
-  "updated": 1767225600,
-  "sig": "a1b2c3d4e5f60718",
-  "keys": {
-    "ABCDE-FGHJK-LMNPQ-RSTUV": {
-      "plan": "premium",
-      "expires": 1769817600,
-      "hwid": "",
-      "banned": false,
-      "max_devices": 3,
-      "created": 1767225600
-    }
+  "version": 3,
+  "updated": 1798794170,
+  "sig": "f51767083b82fb10",
+  "keysEnc": "48da7d73297e57eb..."
+}
+```
+
+解密 `keysEnc` 后：
+
+```json
+{
+  "6d1c4181de2182110296557d31d61a3ed00507241d73c5c2c35caff00edac730": {
+    "plan": "premium",
+    "expires": 1801382573,
+    "hwidHash": "",
+    "banned": false,
+    "max_devices": 3,
+    "created": 1798790573
   }
 }
 ```
 
 | 字段 | 含义 |
 |---|---|
-| `plan` | 套餐名，客户端 `verify()` 返回 |
+| 键 | `sha256(卡密 + keySalt)` |
+| `plan` | 套餐名 |
 | `expires` | Unix 时间戳，`0` = 永久 |
-| `hwid` | 强绑定的硬件 ID；空 = 走设备表自动绑定 |
+| `hwidHash` | `sha256(HWID + hwidSalt)`，空 = 走设备表 |
 | `banned` | `true` 立即失效 |
-| `max_devices` | 最多几台机器能用（走设备表时生效） |
-| `sig` | 防篡改签名（FNV1a×2 + 盐） |
+| `max_devices` | 设备上限 |
 
-**手动改 `keys.json` 记得删掉 `sig` 字段**，客户端会跳过校验。
+### 四个盐（三端必须一致）
+
+| 常量 | 值 | 用途 |
+|---|---|---|
+| `SIG_SALT` | `kS7xQ2mV9pLzR4tB` | manifest 签名 |
+| `KEY_SALT` | `vN8mK3pQxZ2wLrT6` | 卡密哈希 |
+| `HWID_SALT` | `hR4tY9uI0oP7aS3d` | HWID 哈希 |
+| `ENC_SALT` | `eW5xQ1zC6vB8nM4k` | 响应 XOR 加密 |
+
+位置：`client/KeySystem.lua` 的 CFG、`admin/keyadmin.py` 顶部、`admin/panel.html` 的 `SALT_*`。
 
 ---
 
-## 二、客户端接入
-
-### 最小接入
+## 五、客户端接入
 
 ```lua
 local KeySystem = loadstring(game:HttpGet(
@@ -60,7 +148,7 @@ local KeySystem = loadstring(game:HttpGet(
 local ok, err = KeySystem.init({
     key = "XXXX-XXXX-XXXX-XXXX",
     onValid = function(info)
-        print("授权通过", info.plan, info.days, info.devices .. "/" .. info.maxDevices)
+        print("授权通过", info.plan, info.days)
     end,
     onInvalid = function(reason)
         warn("授权失败: " .. tostring(reason))
@@ -68,87 +156,35 @@ local ok, err = KeySystem.init({
     end,
 })
 if not ok then return end
--- 你的脚本主体
 ```
 
-### 带输入框
+混淆版（推荐）：
 
 ```lua
 loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/ParKe001/keysystem/main/examples/example_gui.lua"))()
-```
-
-### 用混淆版（推荐）
-
-```lua
-local KeySystem = loadstring(game:HttpGet(
     "https://raw.githubusercontent.com/ParKe001/keysystem/main/build/KeySystem.enc.lua"))()
 ```
 
-混淆版是 XOR 加密载荷 + 自解密壳，明文里看不到 `sigSalt`、仓库地址、逻辑结构。
-
----
-
-## 三、API
-
-### `KeySystem.verify(key, opts)`
-
-```lua
-{
-  valid      = true,
-  key        = "ABCDE-FGHJK-...",
-  plan       = "premium",
-  expires    = 1769817600,   -- 0 = 永久
-  days       = 29,           -- -1 = 永久
-  hwid       = "ab12cd34...",
-  source     = "REMOTE",     -- 或 "CACHE:NETWORK"
-  bound      = true,
-  devices    = 1,            -- 已绑设备数
-  maxDevices = 3,
-}
-```
-
-### 错误码
-
-| 码 | 含义 |
-|---|---|
-| `KEY_MISSING` | 没传卡密 |
-| `KEY_INVALID` | 卡密不存在 |
-| `KEY_EXPIRED` | 已过期 |
-| `KEY_BANNED` | 被封禁 |
-| `HWID_MISMATCH` | 强绑定的 HWID 不匹配 |
-| `DEVICE_LIMIT` | 设备数已达 `max_devices` 上限 |
-| `CLOCK_ROLLBACK` | 系统时间被回拨 |
-| `OFFLINE_EXPIRED` | 离线超过宽限期 |
-| `NO_DB:NETWORK` | 断网且无本地缓存 |
-| `NO_DB:SIGNATURE` | 签名校验失败 |
-
-### 其他
+### 新增 API
 
 | 方法 | 说明 |
 |---|---|
-| `KeySystem.init(opts)` | 自动读 `getgenv().KEY` / `SCRIPT_KEY`，验过后自动挂心跳 |
-| `KeySystem.heartbeat(key, onFail)` | 每 5 分钟重验，返回取消函数 |
-| `KeySystem.getHwid()` | 当前机器 HWID |
-| `KeySystem.CFG` | 运行时改配置（`offlineGrace` / `heartbeatEvery` / `strictHwid` / `sigSalt`） |
+| `KeySystem.sha256(msg)` | 纯 Lua SHA-256 |
+| `KeySystem.keyHash(key)` | 卡密 → 哈希 |
+| `KeySystem.hwidHash(hwid)` | HWID → 哈希 |
+| `KeySystem.detectSpy()` | → `bool, hitList` |
+| `KeySystem.decryptBlob(hex)` | 解开 `keysEnc` |
+
+### 错误码（新增）
+
+| 码 | 含义 |
+|---|---|
+| `SPY_DETECTED` | 检测到 hook（需 `refuseOnSpy = true`） |
+| `NO_DB:DECRYPT` | 响应解密失败 |
 
 ---
 
-## 四、Web 管理面板
-
-`admin/panel.html` 用浏览器直接打开（本地 file:// 也行）。
-
-1. 填仓库 `ParKe001/keysystem`、分支 `main`、GitHub Token
-2. 点「连接并加载」
-3. 生成 / 续期 / 封禁 / 改设备上限 / 绑 HWID 全在表格里点
-
-Token 存在浏览器 localStorage，只发往 `api.github.com`。
-
-**想在线用**：把 `panel.html` 传到仓库，开 GitHub Pages，直接访问。
-
----
-
-## 五、管理 CLI
+## 六、管理端
 
 ```bash
 export GITHUB_TOKEN=ghp_xxxxxxxxxxxx
@@ -156,45 +192,27 @@ export GITHUB_TOKEN=ghp_xxxxxxxxxxxx
 
 | 命令 | 作用 |
 |---|---|
-| `python3 keyadmin.py init` | 初始化空 `keys.json` |
-| `python3 keyadmin.py gen -n 10 -d 30 -p premium -D 3` | 10 张 30 天，3 台设备 |
-| `python3 keyadmin.py gen -n 5 -d 0` | 5 张永久卡 |
-| `python3 keyadmin.py list` | 列表 |
-| `python3 keyadmin.py info <KEY>` | 单卡详情 |
-| `python3 keyadmin.py ban <KEY>` | 封禁 |
-| `python3 keyadmin.py unban <KEY>` | 解封 |
-| `python3 keyadmin.py del <KEY>` | 删除 |
-| `python3 keyadmin.py renew <KEY> -d 30` | 续 30 天（`-d 0` 转永久） |
+| `python3 keyadmin.py init` | 初始化 v3 空库 |
+| `python3 keyadmin.py gen -n 10 -d 30 -p premium -D 3` | 生成 |
+| `python3 keyadmin.py list` | 列表（显示哈希前缀） |
+| `python3 keyadmin.py ban <KEY>` | 封禁（接受明文卡密或哈希前缀） |
+| `python3 keyadmin.py renew <KEY> -d 30` | 续期 |
 | `python3 keyadmin.py limit <KEY> <N>` | 设备上限 |
-| `python3 keyadmin.py bind <KEY> <HWID>` | 强绑 HWID |
-| `python3 keyadmin.py unbind <KEY>` | 解绑 HWID |
+| `python3 keyadmin.py bind <KEY> <HWID>` | 绑 HWID（存哈希） |
+| `python3 keyadmin.py migrate` | 旧明文库 → v3 |
+| `python3 keyadmin.py export` | 说明：明文无法反推 |
+
+**⚠ 卡密只在 `gen` 时显示一次**，库里只有哈希。忘了保存就只能重新生成。
 
 ---
 
-## 六、混淆打包
+## 七、Web 面板
 
-```bash
-python3 tools/obfuscate.py --verify
-# → build/KeySystem.enc.lua
+```
+https://parke001.github.io/keysystem/
 ```
 
-每次打包随机生成 16 字节密钥。改了 `client/KeySystem.lua` 之后要重新打包。
-
----
-
-## 七、七层防护
-
-| 机制 | 说明 |
-|---|---|
-| **签名校验** | `sig` = FNV1a×2(盐 + 全表 manifest)。三端（Py/Lua/JS）算法一致 |
-| **HWID 强绑** | `keys.json` 填了 `hwid` 就只认那一台 |
-| **设备表** | 没填 `hwid` 时按 `max_devices` 记录多台设备，表带签名防手改 |
-| **时间回拨检测** | 本地时间戳只增不减，倒拨 >5 分钟判 `CLOCK_ROLLBACK` |
-| **离线宽限** | 断网可用 12 小时（可调），超时须联网 |
-| **心跳重验** | 每 5 分钟。远程 ban 掉最多 5 分钟内失效 |
-| **混淆载荷** | XOR 加密整份源码，盐和逻辑不在明文里 |
-
-**注意**：`sigSalt` 和混淆密钥都在客户端侧。这套是「门槛」不是「绝对」。真遇上逆向高手，防线会被拆。够用就行。
+v3 面板会自动识别 `keysEnc` 并解密显示。生成时用 `keyHash` 作键、`hwidHash` 存绑定。
 
 ---
 
@@ -202,12 +220,16 @@ python3 tools/obfuscate.py --verify
 
 | 测试 | 结果 |
 |---|---|
-| Python / Lua / JS 三方签名 | 全部 `f98cdd78708cb5c8` |
-| 无 `bit32` 环境回退 | 同值 |
-| 混淆壳子解密 + 执行 + 签名 | 通过 |
-| 设备上限 1 台 / 3 台 | 正确拒绝超限 |
-| 设备表签名顺序无关 | 通过 |
-| 语法检查（Lua×2 / Python） | 全通过 |
+| SHA-256（5 个标准向量） | 5/5 通过 |
+| Lua `keyHash` == Python `keyHash` | `6d1c4181de218211...` |
+| Lua `hwidHash` == Python `hwidHash` | `030b2a9fee083102...` |
+| JS `keyHash` == Python | 通过 |
+| JS `encryptBlob` == Python 逐字节 | 通过（10/10） |
+| JS 解 Python 密文 / Lua 解 Python 密文 | 通过 |
+| 线上 `keys.json` 无明文卡密 | 确认 |
+| 线上 `sig` 重算一致 | `f51767083b82fb10` |
+| 4 张真卡密命中 / 假卡密未命中 | 通过 |
+| 混淆壳子解出 v3.0.0 | 通过 |
 
 ---
 
@@ -215,12 +237,38 @@ python3 tools/obfuscate.py --verify
 
 | 文件 | 用途 |
 |---|---|
-| `keys.json` | 卡密库 |
-| `client/KeySystem.lua` | 客户端库 v2.0.0 |
-| `build/KeySystem.enc.lua` | 混淆版客户端 |
-| `admin/keyadmin.py` | 管理 CLI（Python 标准库，零依赖） |
-| `admin/panel.html` | Web 管理面板 |
+| `keys.json` | v3 加密卡密库 |
+| `client/KeySystem.lua` | 客户端 v3.0.0（19022 字节） |
+| `build/KeySystem.enc.lua` | 混淆版（68632 字节） |
+| `admin/keyadmin.py` | 管理 CLI v3 |
+| `admin/panel.html` | Web 面板 v3 |
 | `tools/obfuscate.py` | 混淆打包器 |
-| `examples/example_minimal.lua` | 最小接入 |
-| `examples/example_gui.lua` | 带输入框的完整示例 |
-| `tests/*` | 5 个验证脚本 |
+| `examples/` | 接入示例 |
+| `tests/` | 9 个验证脚本 |
+
+---
+
+## 十、边界说明
+
+三个盐和加密密钥都在客户端明文里。有决心逆向的人能拿到，能自己解 `keysEnc`。
+
+**这套防的是**：httpspy 这类抓包工具、随手翻 keys.json 的人、改文件作弊的人。
+
+**这套不防**：把客户端完整逆向一遍的人。
+
+真正不可绕过的是「服务端不可改」—— `keys.json` 在你自己的 GitHub 仓库，签名只有你本地能生成。
+
+---
+
+## 十一、迁移记录
+
+线上库从 v2 迁移到 v3（4 张卡）：
+
+```
+U8G3J-RLH29-2X89Z-FMR43  -> 6d1c4181de218211..
+5SUWB-C7M2D-V9P52-7XFDQ  -> e94553a72f2abfa5..
+H57CT-SAV6K-MV27D-WFH29  -> 3c7ecd6b4a752ca1..
+6GK6J-6CXSF-RE5SX-PDA4K  -> 1674f2450dfe60ca..
+```
+
+旧明文卡密照常能用 —— 客户端本地哈希后匹配。

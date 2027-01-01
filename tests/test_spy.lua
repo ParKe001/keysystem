@@ -31,14 +31,14 @@ local spied, hits = KS.detectSpy()
 print("  spied:", spied, " hits:", #hits)
 for i = 1, #hits do print("   -", hits[i]) end
 
-print("\n=== 4. 模拟 hook：game.HttpGet 被 Lua 函数替换 ===")
--- 造一个假 game 环境
+print("\n=== 4. Lua 包装函数不再误报（v3.3 关键修复）===")
+-- 执行器的 request / HttpGet 本来就是 Lua 包装函数，不能因此判为抓包
 local fakeGame = { HttpGet = function() end }
 _G.game = fakeGame
 local spied2, hits2 = KS.detectSpy()
 print("  spied:", spied2, " hits:", #hits2)
 for i = 1, #hits2 do print("   -", hits2[i]) end
-assert(spied2 == true, "应检测到 hook")
+assert(spied2 == false, "Lua 包装函数不该误报")
 
 print("\n=== 5. 模拟 hook：全局 HttpSpy 变量 ===")
 _G.game = nil

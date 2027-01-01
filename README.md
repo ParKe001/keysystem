@@ -287,6 +287,22 @@ export GITHUB_TOKEN=ghp_xxxxxxxxxxxx
 | `python3 keyadmin.py migrate` | 旧明文库 → v3 |
 | `python3 keyadmin.py export` | 说明：明文无法反推 |
 
+### 设备管理（v3.4 新增）
+
+设备表从客户端本地文件搬进了 `keys.json` 的 `entry.devices`，管理员可以查看和改：
+
+| 命令 | 作用 |
+|---|---|
+| `python3 keyadmin.py devices <KEY>` | 看某张卡密绑了哪些设备（带序号） |
+| `python3 keyadmin.py mydevices` | 所有卡密的设备绑定总览 |
+| `python3 keyadmin.py adddev <KEY> <HWID>` | 手动加一台（可给 HWID 或 64 位哈希） |
+| `python3 keyadmin.py deldev <KEY> <序号\|哈希前缀>` | 删一台 |
+| `python3 keyadmin.py cleardev <KEY>` | 清空全部（换机用） |
+
+`devices` 字段参与 manifest 签名 —— 改设备表必须重新签名，客户端才认。
+
+Web 面板对应按钮：**看设备** / **加设备** / **清设备**。
+
 **⚠ 卡密只在 `gen` 时显示一次**，库里只有哈希。忘了保存就只能重新生成。
 
 ---

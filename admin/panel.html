@@ -475,6 +475,56 @@ function getPlain(kh){
   return plainMap()[kh] || "";
 }
 
+/* 从仓库的 keys_plain.txt 拉明文列表，自动建立映射。
+   这样换设备 / 清缓存后也能显示明文卡密。 */
+async function loadPlainList(){
+  try{
+    const path = `/repos/${state.owner}/${state.repo}/contents/keys_plain.txt?ref=${state.branch}`;
+    const r = await gh("GET", path);
+    const raw = decodeURIComponent(escape(atob((r.content || "").replace(/\n/g, ""))));
+    const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+
+    const m = plainMap();
+    let added = 0;
+    for(const k of lines){
+      const kh = keyHash(k);
+      if(m[kh] !== k){ m[kh] = k; added++; }
+    }
+    if(added > 0) savePlainMap(m);
+    return added;
+  }catch(e){
+    // 文件不存在就静默跳过
+    return 0;
+  }
+}
+
+/* 把当前 localStorage 里的明文列表写回仓库 keys_plain.txt */
+async function savePlainList(){
+  try{
+    const m = plainMap();
+    const lines = Object.keys(m).map(kh => m[kh]).filter(Boolean);
+    const content = lines.join("\n") + (lines.length ? "\n" : "");
+
+    const path = `/repos/${state.owner}/${state.repo}/contents/keys_plain.txt`;
+    let sha = null;
+    try{
+      const r = await gh("GET", path + `?ref=${state.branch}`);
+      sha = r.sha;
+    }catch(e){ /* 文件不存在，新建 */ }
+
+    const body = {
+      message: "update plain key list",
+      content: btoa(unescape(encodeURIComponent(content))),
+      branch: state.branch,
+    };
+    if(sha) body.sha = sha;
+    await gh("PUT", path, body);
+    return true;
+  }catch(e){
+    return false;
+  }
+}
+
 /* ---------------- 渲染 ---------------- */
 
 function render(){
@@ -692,6 +742,7 @@ async function act(actName, key, btn){
       const pk = h.trim().toUpperCase();
       if(keyHash(pk) !== key) return msg("明文与哈希不匹配，拒绝写入", "err");
       rememberPlain(key, pk);
+      await savePlainList();
       render();
       msg("已记录明文 " + pk, "ok");
     }
@@ -752,6 +803,7 @@ async function doGenerate(){
     }
 
     await saveKeys(`gen +${count} (${plan}/${days}d)`);
+    await savePlainList();   // 明文同步回仓库，换设备也能看到
     render();
 
     const out = $("genOut");
@@ -781,7 +833,9 @@ $("btnConnect").addEventListener("click", async function(){
 
   await withBusy(this, async () => {
     await loadKeys();
-    msg(`已连接 ${repoStr} · ${Object.keys(state.keys).length} 张卡密`, "ok");
+    const n = await loadPlainList();
+    msg(`已连接 ${repoStr} · ${Object.keys(state.keys).length} 张卡密` +
+        (n > 0 ? ` · 载入 ${n} 条明文` : ""), "ok");
   });
 });
 

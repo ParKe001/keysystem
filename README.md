@@ -65,6 +65,47 @@ KeySystem.detectSpy()  -- → true, {"game.HttpGet", "request"}
 KeySystem.CFG.refuseOnSpy = true   -- 检测到就返回 SPY_DETECTED
 ```
 
+### 第 4 层 · 反制（v3.1）
+
+检测到抓包工具后**自动反制**，默认开启：
+
+```lua
+KeySystem.CFG.refuseOnSpy    = true   -- 检测到就拒绝验证
+KeySystem.CFG.freezeOnSpy    = true   -- 卡死 + 删日志
+KeySystem.CFG.spyScanEvery   = 3      -- 每 3 秒后台扫一次
+```
+
+触发后依次做：
+
+1. **删日志** —— 递归扫 `listfiles()`，删掉所有匹配 `*log*.txt` / `*httpspy*` / `*http_spy*` / `*httplog*` 的文件，以及启动后新出现的文件（快照差集）
+2. **`game:Shutdown()`**
+3. **`LocalPlayer:Kick("spy")`**
+4. **`while true do end`** —— 线程永久卡死
+
+自己的文件绝不误删：`keysystem_cache.json` / `keysystem_hwid.txt` / `keysystem_time.txt` / `keysystem_dev_*` / `keysystem_bind_*`。
+
+### 检测的 6 个维度
+
+| # | 检测 | 说明 |
+|---|---|---|
+| 1 | 函数非原生 | `debug.info(fn,"s")` / `debug.getinfo(fn,"S")` 不是 `"[C]"` |
+| 2 | `hookfunction` | `isfunctionhooked()` + 原生函数不该有 Lua 名 |
+| 3 | `getrenv` 对比 | `game.HttpGet ~= getrenv().game.HttpGet` |
+| 4 | `game` 元表 | `getmetatable(game) ~= nil` |
+| 5 | 已知全局名 | `HttpSpy` / `_HttpSpy` / `HttpLogger` / `Sniffer` … 11 个 |
+| 6 | 环境扫描 | `getfenv()` 里出现名字含 `httpspy`/`httplogger`/`httpsniff` 的函数 |
+
+**踩到的坑**：原来的 `isNative` 只认 `debug.info`（Roblox 专有）。Lua 5.3 只有 `debug.getinfo`，导致 `isNative` 永远返回 `true`，检测直接失效。v3.1 加了双分支兼容 —— 标准 Lua 里 C 函数的 `source` 以 `=` 开头。
+
+### 后台扫描
+
+`init()` 验证通过后自动调 `KeySystem.startSpyWatch()`，每 3 秒扫一次。想关掉：
+
+```lua
+KeySystem.CFG.spyScanEvery = 999   -- 或者
+KeySystem.stopSpyWatch()
+```
+
 ---
 
 ## 三、抓包对比

@@ -1,36 +1,225 @@
 --=====================================================================
---  KeySystem  Client  v2.0.0
+--  KeySystem  Client  v3.0.0  ·  Anti-HTTP-Spy
 --  无服务器卡密系统 · Serverless License System
 --
+--  威胁模型: httpspy / 抓包工具记录 game:HttpGet / request 的 URL 与响应
+--
+--  三层防护:
+--    1. 卡密只存哈希 —— 库里没有明文卡密，用户输入的 key 永不上网
+--    2. 响应整体加密 —— keys 对象 XOR 后转 hex，抓到的只有乱码
+--    3. Hook 检测   —— game.HttpGet / request 被 Lua 包装时能识别出来
+--
 --  存储后端 : GitHub 仓库 raw 文件 (keys.json)
---  远程增删 : GitHub API / Web 面板改 keys.json，客户端自动同步
 --  离线宽限 : 断网可继续使用 N 小时（本地缓存 + 时间回拨检测）
---  硬件绑定 : HWID 绑定 / 多设备上限 / 封禁 / 到期时间
+--  硬件绑定 : HWID 哈希绑定 / 多设备上限 / 封禁 / 到期时间
 --=====================================================================
 
 local KeySystem = {}
-KeySystem._VERSION = "2.0.0"
+KeySystem._VERSION = "3.0.0"
 
 --===========================  配置区  ===============================
 local CFG = {
-	owner          = "ParKe001",          -- GitHub 用户名
-	repo           = "keysystem",         -- 仓库名
-	branch         = "main",              -- 分支
-	path           = "keys.json",         -- 卡密库路径
-	sigSalt        = "kS7xQ2mV9pLzR4tB",  -- 签名盐（与 admin/keyadmin.py 一致）
+	owner          = "ParKe001",
+	repo           = "keysystem",
+	branch         = "main",
+	path           = "keys.json",
+
+	-- 签名盐（与 admin/keyadmin.py 一致）
+	sigSalt        = "kS7xQ2mV9pLzR4tB",
+
+	-- 卡密哈希盐（与 admin/keyadmin.py 一致）—— 库里存 sha256(KEY .. keySalt)
+	keySalt        = "vN8mK3pQxZ2wLrT6",
+
+	-- HWID 哈希盐 —— 库里存 sha256(HWID .. hwidSalt)
+	hwidSalt       = "hR4tY9uI0oP7aS3d",
+
+	-- 响应加密盐 —— keys 对象 XOR 用
+	encSalt        = "eW5xQ1zC6vB8nM4k",
+
 	cacheFile      = "keysystem_cache.json",
-	offlineGrace   = 12 * 3600,           -- 断网宽限秒数
-	heartbeatEvery = 300,                 -- 心跳重验间隔（秒）
-	strictHwid     = true,                -- 强制硬件绑定
+	offlineGrace   = 12 * 3600,
+	heartbeatEvery = 300,
+	strictHwid     = true,
+	refuseOnSpy    = false,   -- true = 检测到 hook 就拒绝运行
 	httpTimeout    = 10,
 }
 KeySystem.CFG = CFG
 
---===========================  基础工具  ==============================
+--===========================  位运算  ================================
 
-local function now()
-	return os.time()
+local band, bor, bxor, bnot, rshift, rrotate
+
+if bit32 then
+	band    = bit32.band
+	bor     = bit32.bor
+	bxor    = bit32.bxor
+	bnot    = bit32.bnot
+	rshift  = bit32.rshift
+	rrotate = bit32.rrotate
+else
+	-- 纯算术回退（部分执行器没有 bit32）
+	band = function(a, b)
+		local r, bit = 0, 1
+		a = a % 4294967296
+		b = b % 4294967296
+		for _ = 1, 32 do
+			local x, y = a % 2, b % 2
+			if x == 1 and y == 1 then r = r + bit end
+			a = (a - x) / 2
+			b = (b - y) / 2
+			bit = bit * 2
+		end
+		return r
+	end
+
+	bxor = function(a, b, c)
+		local function op(x, y)
+			local r, bit = 0, 1
+			x = x % 4294967296
+			y = y % 4294967296
+			for _ = 1, 32 do
+				local xx, yy = x % 2, y % 2
+				if xx ~= yy then r = r + bit end
+				x = (x - xx) / 2
+				y = (y - yy) / 2
+				bit = bit * 2
+			end
+			return r
+		end
+		local r = op(a, b)
+		if c ~= nil then return op(r, c) end
+		return r
+	end
+
+	bor = function(a, b)
+		local r, bit = 0, 1
+		a = a % 4294967296
+		b = b % 4294967296
+		for _ = 1, 32 do
+			local x, y = a % 2, b % 2
+			if x == 1 or y == 1 then r = r + bit end
+			a = (a - x) / 2
+			b = (b - y) / 2
+			bit = bit * 2
+		end
+		return r
+	end
+
+	bnot = function(a)
+		return 4294967295 - (a % 4294967296)
+	end
+
+	rshift = function(a, n)
+		return math.floor((a % 4294967296) / 2 ^ n)
+	end
+
+	rrotate = function(a, n)
+		a = a % 4294967296
+		local low = a % 2 ^ n
+		local high = (a - low) / 2 ^ n
+		return low * 2 ^ (32 - n) + high
+	end
 end
+
+--===========================  SHA-256  ===============================
+
+local K256 = {
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+}
+
+local function sha256(msg)
+	local h = {
+		0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+		0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+	}
+
+	local len = #msg
+	local bits = len * 8
+	local padlen = (56 - (len + 1) % 64) % 64
+	local data = msg .. "\128" .. string.rep("\0", padlen)
+
+	local hi = math.floor(bits / 4294967296)
+	local lo = bits % 4294967296
+	data = data .. string.char(
+		math.floor(hi / 16777216) % 256, math.floor(hi / 65536) % 256,
+		math.floor(hi / 256) % 256, hi % 256,
+		math.floor(lo / 16777216) % 256, math.floor(lo / 65536) % 256,
+		math.floor(lo / 256) % 256, lo % 256)
+
+	local w = {}
+	for off = 1, #data, 64 do
+		for i = 0, 15 do
+			local b1, b2, b3, b4 = string.byte(data, off + i * 4, off + i * 4 + 3)
+			w[i] = b1 * 16777216 + b2 * 65536 + b3 * 256 + b4
+		end
+
+		for i = 16, 63 do
+			local s0 = bxor(rrotate(w[i - 15], 7), rrotate(w[i - 15], 18), rshift(w[i - 15], 3))
+			local s1 = bxor(rrotate(w[i - 2], 17), rrotate(w[i - 2], 19), rshift(w[i - 2], 10))
+			w[i] = (w[i - 16] + s0 + w[i - 7] + s1) % 4294967296
+		end
+
+		local a, b, c, d, e, f, g, hh = h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]
+
+		for i = 0, 63 do
+			local S1 = bxor(rrotate(e, 6), rrotate(e, 11), rrotate(e, 25))
+			local ch = bxor(band(e, f), band(bnot(e), g))
+			local t1 = (hh + S1 + ch + K256[i + 1] + w[i]) % 4294967296
+			local S0 = bxor(rrotate(a, 2), rrotate(a, 13), rrotate(a, 22))
+			local maj = bxor(band(a, b), band(a, c), band(b, c))
+			local t2 = (S0 + maj) % 4294967296
+
+			hh = g
+			g = f
+			f = e
+			e = (d + t1) % 4294967296
+			d = c
+			c = b
+			b = a
+			a = (t1 + t2) % 4294967296
+		end
+
+		h[1] = (h[1] + a) % 4294967296
+		h[2] = (h[2] + b) % 4294967296
+		h[3] = (h[3] + c) % 4294967296
+		h[4] = (h[4] + d) % 4294967296
+		h[5] = (h[5] + e) % 4294967296
+		h[6] = (h[6] + f) % 4294967296
+		h[7] = (h[7] + g) % 4294967296
+		h[8] = (h[8] + hh) % 4294967296
+	end
+
+	return string.format("%08x%08x%08x%08x%08x%08x%08x%08x",
+		h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8])
+end
+
+KeySystem.sha256 = sha256
+
+--===========================  哈希函数  ==============================
+
+local function normalizeKey(k)
+	return (tostring(k):gsub("%s", ""):upper())
+end
+
+local function keyHash(key)
+	return sha256(normalizeKey(key) .. CFG.keySalt)
+end
+
+local function hwidHash(hwid)
+	return sha256(tostring(hwid):lower() .. CFG.hwidSalt)
+end
+
+KeySystem.keyHash = keyHash
+KeySystem.hwidHash = hwidHash
+
+--===========================  签名  ==================================
 
 local function mul32(a, b)
 	local a1 = a % 65536
@@ -40,24 +229,6 @@ local function mul32(a, b)
 	local low = a1 * b1
 	local mid = ((a1 * b2) % 65536 + (a2 * b1) % 65536) % 65536
 	return (low + mid * 65536) % 4294967296
-end
-
--- XOR：优先 bit32，缺失时纯算术回退（部分执行器没有 bit32）
-local bxor
-if bit32 and bit32.bxor then
-	bxor = bit32.bxor
-else
-	bxor = function(a, b)
-		local r, bit = 0, 1
-		while a > 0 or b > 0 do
-			local x, y = a % 2, b % 2
-			if x ~= y then r = r + bit end
-			a = (a - x) / 2
-			b = (b - y) / 2
-			bit = bit * 2
-		end
-		return r
-	end
 end
 
 local function fnv1a32(s)
@@ -73,15 +244,16 @@ local function buildManifest(keys)
 	local names = {}
 	for k in pairs(keys) do names[#names + 1] = k end
 	table.sort(names)
+
 	local lines = {}
 	for i = 1, #names do
 		local k = names[i]
 		local v = keys[k] or {}
 		lines[i] = table.concat({
-			k,
+			tostring(k),
 			tostring(v.plan or "basic"),
 			string.format("%d", tonumber(v.expires) or 0),
-			tostring(v.hwid or ""),
+			tostring(v.hwidHash or ""),
 			v.banned and "true" or "false",
 			string.format("%d", tonumber(v.max_devices) or 1),
 		}, "|")
@@ -98,6 +270,86 @@ end
 KeySystem.signManifest = signManifest
 KeySystem.buildManifest = buildManifest
 
+--===========================  响应解密  ==============================
+
+local function toHex(s)
+	return (s:gsub(".", function(c)
+		return string.format("%02x", string.byte(c))
+	end))
+end
+
+local function fromHex(h)
+	return (h:gsub("%x%x", function(cc)
+		return string.char(tonumber(cc, 16))
+	end))
+end
+
+local function keystream(salt, n)
+	local out = {}
+	local kl = #salt
+	for i = 1, n do
+		local a = string.byte(salt, (i - 1) % kl + 1)
+		local b = string.byte(salt, ((i - 1) * 7 + 3) % kl + 1)
+		out[i] = (a * 31 + b * 17 + (i - 1) * 13 + math.floor((i - 1) / 8)) % 256
+	end
+	return out
+end
+
+local function decryptBlob(blob)
+	local raw = fromHex(blob)
+	local ks = keystream(CFG.encSalt, #raw)
+
+	local out = {}
+	for i = 1, #raw do
+		out[i] = string.char(bxor(string.byte(raw, i), ks[i]))
+	end
+	return table.concat(out)
+end
+
+KeySystem.decryptBlob = decryptBlob
+KeySystem.toHex = toHex
+KeySystem.fromHex = fromHex
+
+--===========================  Hook 检测  =============================
+
+local function isNative(fn)
+	if type(fn) ~= "function" then return true end
+	if not debug or not debug.info then return true end
+
+	local ok, src = pcall(debug.info, fn, "s")
+	if not ok or type(src) ~= "string" then return true end
+	return src == "[C]"
+end
+
+function KeySystem.detectSpy()
+	local hits = {}
+
+	if game and game.HttpGet and not isNative(game.HttpGet) then
+		hits[#hits + 1] = "game.HttpGet"
+	end
+	if HttpGet and not isNative(HttpGet) then
+		hits[#hits + 1] = "HttpGet"
+	end
+	if request and not isNative(request) then
+		hits[#hits + 1] = "request"
+	end
+	if http_request and not isNative(http_request) then
+		hits[#hits + 1] = "http_request"
+	end
+
+	if getrenv then
+		local ok, renv = pcall(getrenv)
+		if ok and type(renv) == "table" then
+			local rg = renv.game
+			if rg and rg.HttpGet and game.HttpGet ~= rg.HttpGet then
+				hits[#hits + 1] = "game.HttpGet ~= getrenv().game.HttpGet"
+			end
+		end
+	end
+
+	return #hits > 0, hits
+end
+
 --===========================  HTTP  ==================================
 
 local function rawUrl()
@@ -111,15 +363,25 @@ local function httpGet(url)
 	local ok = pcall(function()
 		local fn = (syn and syn.request) or request or http_request
 		if fn then
-			local r = fn({ Url = url, Method = "GET", Headers = { ["User-Agent"] = "KeySystem/2.0" } })
+			local r = fn({
+				Url = url,
+				Method = "GET",
+				Headers = { ["User-Agent"] = "KeySystem/3.0" },
+			})
 			if r and r.Body and #tostring(r.Body) > 0 then
 				body = r.Body
 				return
 			end
 		end
 		if http and http.get then
-			body = http.get({ Url = url, Headers = { ["User-Agent"] = "KeySystem/2.0" } }).Body
-			return
+			local r = http.get({
+				Url = url,
+				Headers = { ["User-Agent"] = "KeySystem/3.0" },
+			})
+			if r and r.Body then
+				body = r.Body
+				return
+			end
 		end
 		body = game:HttpGet(url)
 	end)
@@ -166,7 +428,6 @@ local function getHwid()
 	end
 
 	if not v then
-		-- 无硬件 API：生成本地持久 UUID
 		local f = "keysystem_hwid.txt"
 		local stored = fsRead(f)
 		if stored and #stored >= 16 then
@@ -189,6 +450,10 @@ KeySystem.getHwid = getHwid
 
 --===========================  缓存  ==================================
 
+local function now()
+	return os.time()
+end
+
 local function readCache()
 	local raw = fsRead(CFG.cacheFile)
 	if not raw then return nil end
@@ -208,6 +473,26 @@ end
 
 --===========================  数据加载  ==============================
 
+local function parseDb(data)
+	if type(data.keysEnc) == "string" and #data.keysEnc > 0 then
+		local ok, json = pcall(decryptBlob, data.keysEnc)
+		if not ok or type(json) ~= "string" then return nil, "DECRYPT" end
+
+		local ok2, keys = pcall(function()
+			return game:GetService("HttpService"):JSONDecode(json)
+		end)
+		if not ok2 or type(keys) ~= "table" then return nil, "DECRYPT" end
+
+		return { keys = keys, sig = data.sig, updated = data.updated }, nil
+	end
+
+	if type(data.keys) == "table" then
+		return { keys = data.keys, sig = data.sig, updated = data.updated }, nil
+	end
+
+	return nil, "PARSE"
+end
+
 local function fetchRemote()
 	local body = httpGet(rawUrl() .. "?t=" .. now())
 	if not body then return nil, "NETWORK" end
@@ -215,18 +500,21 @@ local function fetchRemote()
 	local ok, data = pcall(function()
 		return game:GetService("HttpService"):JSONDecode(body)
 	end)
-	if not ok or type(data) ~= "table" or type(data.keys) ~= "table" then
+	if not ok or type(data) ~= "table" then
 		return nil, "PARSE"
 	end
 
-	if data.sig then
-		local expect = signManifest(buildManifest(data.keys))
-		if expect ~= tostring(data.sig) then
+	local db, err = parseDb(data)
+	if not db then return nil, err end
+
+	if db.sig then
+		local expect = signManifest(buildManifest(db.keys))
+		if expect ~= tostring(db.sig) then
 			return nil, "SIGNATURE"
 		end
 	end
 
-	return data, nil
+	return db, nil
 end
 
 local function loadDb()
@@ -262,37 +550,27 @@ local function checkClock()
 	if stored > 0 and t < stored - 300 then
 		return false, t
 	end
-
 	if t > stored then
 		fsWrite(TIME_KEY, tostring(t))
 	end
-
 	return true, t
 end
 
 --===========================  设备表  ================================
 
---[[
-  每张卡密一份设备表，记录绑定过的 HWID（上限 = keys.json 里的 max_devices）。
-  文件带签名，随手改会失配 → 当空表处理。
-
-  文件: keysystem_dev_<KEY前8位>.json
-  结构: { "devices": ["hwid1","hwid2"], "sig": "xxxxxxxx" }
-]]
-
-local function devFile(key)
-	return "keysystem_dev_" .. key:sub(1, 8) .. ".json"
+local function devFile(kh)
+	return "keysystem_dev_" .. kh:sub(1, 8) .. ".json"
 end
 
-local function devSig(key, devices)
+local function devSig(kh, devices)
 	local sorted = {}
 	for i = 1, #devices do sorted[i] = devices[i] end
 	table.sort(sorted)
-	return signManifest(key .. "|" .. table.concat(sorted, ","))
+	return signManifest(kh .. "|" .. table.concat(sorted, ","))
 end
 
-local function readDevices(key)
-	local raw = fsRead(devFile(key))
+local function readDevices(kh)
+	local raw = fsRead(devFile(kh))
 	if not raw then return {} end
 
 	local ok, data = pcall(function()
@@ -302,7 +580,7 @@ local function readDevices(key)
 		return {}
 	end
 
-	if data.sig and data.sig ~= devSig(key, data.devices) then
+	if data.sig and data.sig ~= devSig(kh, data.devices) then
 		return {}
 	end
 
@@ -315,48 +593,40 @@ local function readDevices(key)
 	return out
 end
 
-local function writeDevices(key, devices)
+local function writeDevices(kh, devices)
 	local ok, enc = pcall(function()
 		return game:GetService("HttpService"):JSONEncode({
 			devices = devices,
-			sig     = devSig(key, devices),
+			sig     = devSig(kh, devices),
 		})
 	end)
-	if ok then fsWrite(devFile(key), enc) end
+	if ok then fsWrite(devFile(kh), enc) end
 end
 
 --===========================  核心验证  ==============================
 
---[[
-  KeySystem.verify(key, opts) -> result, err
-
-  result = {
-     valid      = true,
-     key        = "XXXX-...",
-     plan       = "premium",
-     expires    = 1790000000,   -- 0 = 永久
-     days       = 365,          -- 剩余天数 (-1 = 永久)
-     hwid       = "ab12...",
-     source     = "REMOTE" / "CACHE:NETWORK",
-     bound      = true,
-     devices    = 1,            -- 当前已绑设备数
-     maxDevices = 3,
-  }
-]]
 function KeySystem.verify(key, opts)
 	opts = opts or {}
 
 	if type(key) ~= "string" or #key < 8 then
 		return nil, "KEY_MISSING"
 	end
-	key = key:gsub("%s", ""):upper()
+
+	if CFG.refuseOnSpy then
+		local spied = KeySystem.detectSpy()
+		if spied then
+			return nil, "SPY_DETECTED"
+		end
+	end
+
+	local kh = keyHash(key)
 
 	local db, source = loadDb()
 	if not db then
 		return nil, "NO_DB:" .. tostring(source)
 	end
 
-	local entry = db.keys[key]
+	local entry = db.keys[kh]
 	if not entry then
 		return nil, "KEY_INVALID"
 	end
@@ -365,40 +635,35 @@ function KeySystem.verify(key, opts)
 		return nil, "KEY_BANNED"
 	end
 
-	-- 到期
 	local expires = tonumber(entry.expires) or 0
 	local t = now()
 	if expires > 0 and t >= expires then
 		return nil, "KEY_EXPIRED"
 	end
 
-	-- 时间回拨
 	local clockOk = checkClock()
 	if not clockOk then
 		return nil, "CLOCK_ROLLBACK"
 	end
 
-	-- HWID
 	local hwid = getHwid()
+	local hh = hwidHash(hwid)
 	local bound = false
 	local devCount = 1
 	local maxDevices = tonumber(entry.max_devices) or 1
 	if maxDevices < 1 then maxDevices = 1 end
 
-	if entry.hwid and #tostring(entry.hwid) > 0 then
-		-- 服务端强制指定的唯一 HWID
-		local expect = tostring(entry.hwid):lower()
-		if expect ~= hwid then
+	if entry.hwidHash and #tostring(entry.hwidHash) > 0 then
+		if tostring(entry.hwidHash) ~= hh then
 			return nil, "HWID_MISMATCH"
 		end
 		bound = true
 	elseif CFG.strictHwid and not opts.skipHwid then
-		-- 本地设备表：最多 maxDevices 台
-		local devices = readDevices(key)
+		local devices = readDevices(kh)
 
 		local found = false
 		for i = 1, #devices do
-			if devices[i] == hwid then
+			if devices[i] == hh then
 				found = true
 				break
 			end
@@ -408,15 +673,14 @@ function KeySystem.verify(key, opts)
 			if #devices >= maxDevices then
 				return nil, "DEVICE_LIMIT"
 			end
-			devices[#devices + 1] = hwid
-			writeDevices(key, devices)
+			devices[#devices + 1] = hh
+			writeDevices(kh, devices)
 		end
 
 		devCount = #devices
 		bound = true
 	end
 
-	-- 离线宽限
 	local cache = readCache()
 	if cache and cache.fetchedAt and source ~= "REMOTE" then
 		if t - cache.fetchedAt > CFG.offlineGrace then
@@ -426,7 +690,7 @@ function KeySystem.verify(key, opts)
 
 	return {
 		valid      = true,
-		key        = key,
+		key        = normalizeKey(key),
 		plan       = entry.plan or "basic",
 		expires    = expires,
 		days       = expires == 0 and -1 or math.floor((expires - t) / 86400),

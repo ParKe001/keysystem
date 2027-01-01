@@ -349,23 +349,22 @@ local function isNative(fn)
 	return src == "[C]"
 end
 
--- 检测函数是否被 hookfunction / hookmetamethod 之类改过
+--[[
+  检测函数是否被 hookfunction / hookmetamethod 改过。
+
+  只用高置信度信号 —— 宁可漏报，不能误报卡死自己。
+]]
 local function isHooked(fn)
 	if type(fn) ~= "function" then return false end
 
-	-- 1. 执行器自带检测
+	-- 1. 执行器自带检测（最可靠）
 	if isfunctionhooked then
 		local ok, hooked = pcall(isfunctionhooked, fn)
-		if ok and hooked then return true end
+		if ok and hooked == true then return true end
 	end
 
-	-- 2. 原生函数不该有 Lua 名字
-	if debug and debug.info then
-		local ok, name = pcall(debug.info, fn, "n")
-		if ok and type(name) == "string" and #name > 0 then
-			return true
-		end
-	end
+	-- 2. 检查函数是否有 __name 被改（hookfunction 后常见特征）
+	--    注意：不能用 debug.info(fn,"n")，C 函数也会返回名字 → 必误报
 
 	return false
 end
@@ -415,39 +414,68 @@ function KeySystem.detectSpy()
 		end
 	end
 
-	-- 4. 元表 hook：game 被套了 __index
-	if getmetatable then
-		local ok, mt = pcall(getmetatable, game)
-		if ok and mt ~= nil then
-			hits[#hits + 1] = "game has metatable"
-		end
-	end
-
-	-- 5. 检查常见的抓包工具全局变量
+	-- 4. 已知抓包工具的全局变量（精确名，不靠模糊匹配）
 	local spyNames = {
-		"HttpSpy", "HttpSpyLib", "http_spy", "_HttpSpy",
+		"HTTPSPY_DUMPER", "HttpSpy", "HttpSpyLib", "http_spy", "_HttpSpy",
 		"HttpLogger", "HttpLog", "Sniffer", "_httpspy",
-		"LogHttp", "httpSpyEnabled", "HTTP_SPY",
+		"LogHttp", "httpSpyEnabled", "HTTP_SPY", "HTTPSPY",
 	}
+	local env = _G
+	if getgenv then
+		local ok, g = pcall(getgenv)
+		if ok and type(g) == "table" then env = g end
+	end
 	for i = 1, #spyNames do
-		local v = rawget and rawget(getfenv and getfenv() or _G, spyNames[i]) or nil
+		local v = rawget(env, spyNames[i])
+		if v == nil then v = rawget(_G, spyNames[i]) end
 		if v ~= nil then
 			hits[#hits + 1] = "global:" .. spyNames[i]
 		end
 	end
 
-	-- 6. 环境里出现了异常名字的全局函数（抓包工具的典型命名）
-	if getfenv then
-		local ok, env = pcall(getfenv)
-		if ok and type(env) == "table" then
-			for k, v in pairs(env) do
-				if type(k) == "string" and type(v) == "function" then
-					local lk = k:lower()
-					if lk:find("httpspy") or lk:find("http_spy")
-						or lk:find("httplogger") or lk:find("httpsniff") then
-						hits[#hits + 1] = "env:" .. k
-					end
-				end
+	-- 5. 抓包工具写下的目录（CcatSPY / Dumper / HttpSpy）
+	if isfolder then
+		local dirs = { "CcatSPY", "Dumper", "HttpSpy", "HTTPSPY" }
+		for i = 1, #dirs do
+			local ok, isDir = pcall(isfolder, dirs[i])
+			if ok and isDir == true then
+				hits[#hits + 1] = "dir:" .. dirs[i]
+			end
+		end
+	end
+
+	-- 5b. loadstring 被 hook（dumper 抓脚本源码用）
+	if loadstring and not isNative(loadstring) then
+		hits[#hits + 1] = "loadstring not native"
+	end
+	if load and not isNative(load) then
+		hits[#hits + 1] = "load not native"
+	end
+	if isfunctionhooked and loadstring then
+		local ok, h = pcall(isfunctionhooked, loadstring)
+		if ok and h == true then
+			hits[#hits + 1] = "loadstring hooked"
+		end
+	end
+
+	-- 6. 环境里出现了抓包工具特征的全局函数名
+	for k, v in pairs(env) do
+		if type(k) == "string" and type(v) == "function" then
+			local lk = k:lower()
+			if lk:find("httpspy") or lk:find("http_spy")
+				or lk:find("httplogger") or lk:find("httpsniff")
+				or lk:find("ccatspy") or lk:find("dumper") then
+				hits[#hits + 1] = "env:" .. k
+			end
+		end
+	end
+
+	-- 7. 抓包工具挂的全局表（HTTPSPY_DUMPER 之类）
+	for k, v in pairs(env) do
+		if type(k) == "string" and type(v) == "table" then
+			local lk = k:lower()
+			if lk:find("httpspy") or lk:find("ccatspy") then
+				hits[#hits + 1] = "table:" .. k
 			end
 		end
 	end
@@ -488,6 +516,20 @@ local function looksLikeSpyLog(name)
 	if n:find("http_spy") then return true end
 	if n:find("httplog") then return true end
 	if n:find("http_log") then return true end
+	if n:find("ccatspy") then return true end
+	if n:find("dumper") then return true end
+	if n:find("capture") then return true end
+	return false
+end
+
+-- 抓包工具写下的目录名
+local SPY_DIRS = { "ccatspy", "dumper", "httpspy", "http_spy", "httplog" }
+
+local function isSpyPath(path)
+	local p = tostring(path):lower()
+	for i = 1, #SPY_DIRS do
+		if p:find(SPY_DIRS[i], 1, true) then return true end
+	end
 	return false
 end
 
@@ -556,7 +598,7 @@ function KeySystem.purgeRecentFiles()
 
 		if not isOwnFile(base) then
 			local isNew = _startSnapshot and not _startSnapshot[path]
-			local isLog = looksLikeSpyLog(base)
+			local isLog = looksLikeSpyLog(base) or isSpyPath(path)
 
 			if isNew or isLog then
 				local ok = pcall(delfile, path)
@@ -576,9 +618,30 @@ end
 --[[
   抓包工具被检测到时的统一处理
   返回 true 表示已触发反制（调用方应立即 return）
+
+  confirm：复检确认次数。避免瞬时误报把人卡死。
 ]]
-function KeySystem.onSpyDetected(hits)
+
+local _spyConfirmed = false
+
+function KeySystem.onSpyDetected(hits, confirm)
 	if not CFG.freezeOnSpy then return false end
+	if _spyConfirmed then
+		-- 已经确认过，直接卡死
+		freezeForever()
+		return true
+	end
+
+	-- 复检确认：再扫一次，仍然命中才算数
+	local rounds = confirm or 2
+	for _ = 1, rounds do
+		local still, _ = KeySystem.detectSpy()
+		if not still then
+			return false   -- 瞬时误报，放过
+		end
+	end
+
+	_spyConfirmed = true
 
 	-- 先删日志，再卡死
 	pcall(KeySystem.purgeRecentFiles)

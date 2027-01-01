@@ -1,39 +1,6 @@
 {
-  "version": 1,
-  "updated": 1798793788,
-  "keys": {
-    "U8G3J-RLH29-2X89Z-FMR43": {
-      "plan": "premium",
-      "expires": 1801382573,
-      "hwid": "",
-      "banned": false,
-      "max_devices": 3,
-      "created": 1798790573
-    },
-    "5SUWB-C7M2D-V9P52-7XFDQ": {
-      "plan": "premium",
-      "expires": 1801382573,
-      "hwid": "",
-      "banned": false,
-      "max_devices": 1,
-      "created": 1798790573
-    },
-    "H57CT-SAV6K-MV27D-WFH29": {
-      "plan": "premium",
-      "expires": 1801382573,
-      "hwid": "",
-      "banned": false,
-      "max_devices": 1,
-      "created": 1798790573
-    },
-    "6GK6J-6CXSF-RE5SX-PDA4K": {
-      "plan": "premium",
-      "expires": 0,
-      "hwid": "",
-      "banned": false,
-      "max_devices": 1,
-      "created": 1798793788
-    }
-  },
-  "sig": "5ad2dcc02c2339b0"
+  "version": 3,
+  "updated": 1798794170,
+  "sig": "f51767083b82fb10",
+  "keysEnc": "48da7d73297e57eb9f7067690414723766ab2726962567cf18754dbb0c2521ebe5a9c48dfbdce3447f8c9f873576dfcd980ff688a1f7957a16defbb1e0dfd8494b73b6b746e95b4392e3f130ce9bb66f2b730a2c5d486bd1a62d144608ee3a0325c40906330e2afca4067bc1627d129689c66371b97bcdad493339eb024775aca7c0bda6c6f8fb4919f7cbbdd06cb5efca3ecbd1e9cff6482f9d995ee8f384190b4dee5b685e477dad1ce628e3c85a4615de7078476752bcd57d3f2709407f3f68b11529c5473987e12d1cd1032c7fefec92c0d6aacce9b037dc32d26f2c8fd4cd10f1f4fff6ce331ef3e6efe9d9f3e2b770acb156b804059bf2cb35d5dbb06f737e0d094d0f7dd9e9060548e3e5014307d01e0627051bfca4077cc8674f16db92c46060906b86bf55292ae916043bf3fbbbd5e898c0e50736b289eb9974b2bfa140968faa92bb2c72d5e011afafc50c0841a44578b54733c70ffd26f28944611d742a34473f4888952c4f394c4b342272e21b1bcd4c6a85b81b07da717f10dcd59dc9c2aac9d0ed6dc4668e7745c487804af9f594fdd76c1ea4ececd690f5bce42dc6ff42aee0499efa9c5286e7a27b223c100a2a1e329bf3515d55e9fb194807d0665e642748a5c6596d3f7a580bc6c5f52f3fdd23c88f552d44af5c527cb4bcb6d2c18bdefd4474d9c19cc93ecc83830ecddae8f0fe347191ff5bf2fd9e555155edfd01ee146f82e6f23e808ba474692a7c275c3d2dc987774b6f06e63b7062b112542e0e37d8b61d0ec475341fd98f9c6399b261d2bc51cd68f67c41cd8b8cb9b1ae9fe18a0752faeea4d398f9baef6196a64d97ed5131ac84048dffaf026b124f437a456427ed51f81becfc1e5d549268793c2e4ebbda26792b420c306062bc7971cc2021984c2c1fea0b7121e0e6b6cec5a594a3123f828a8d3e33d791975df381a08b927e3399e9e9a18cdc33184dfaa95eb0553dddabbf3ec9cfd5292e660d3e53116bcbe36c430558f9307e73c00c0f2a4469a6f846349a6e2653"
 }

@@ -127,6 +127,7 @@
   <div class="row" style="margin-bottom:0">
     <div>
       <button id="btnConnect">连接并加载</button>
+      <button id="btnPullDev" class="ghost">拉设备上报</button>
       <button id="btnForget" class="ghost">清除本地 Token</button>
     </div>
   </div>
@@ -498,6 +499,63 @@ async function loadPlainList(){
   }
 }
 
+/* ---------------- 设备上报拉取 ---------------- */
+
+/* 客户端绑定新设备时会 POST 到 ntfy 主题（见 KeySystem.CFG.reportTopic）。
+   面板在这里拉取，合并进 state.keys[kh].devices，再写回 keys.json。
+
+   注意：ntfy 消息只保留 12 小时，所以拉取要勤，或者手动点。 */
+
+const REPORT_TOPIC = "ks_dev_9911_parke001";
+
+async function fetchDeviceReports(){
+  const url = `https://ntfy.sh/${REPORT_TOPIC}/json?poll=1`;
+  let text;
+  try{
+    const r = await fetch(url);
+    if(!r.ok) return { total: 0, added: 0 };
+    text = await r.text();
+  }catch(e){
+    return { total: 0, added: 0, error: e.message };
+  }
+
+  const lines = text.split(/\r?\n/).filter(Boolean);
+  let total = 0, added = 0;
+
+  for(const line of lines){
+    let obj;
+    try{ obj = JSON.parse(line); }catch(e){ continue; }
+    if(!obj || obj.event !== "message" || !obj.message) continue;
+
+    let payload;
+    try{ payload = JSON.parse(obj.message); }catch(e){ continue; }
+    if(!payload || !payload.kh || !payload.hh) continue;
+    total++;
+
+    const kh = String(payload.kh);
+    const hh = String(payload.hh);
+    const v = state.keys[kh];
+    if(!v) continue;
+
+    const devs = Array.isArray(v.devices) ? v.devices.slice() : [];
+    if(devs.includes(hh)) continue;
+
+    const mx = parseInt(v.max_devices || 1, 10) || 1;
+    if(devs.length >= mx) continue;   // 满了不加
+
+    devs.push(hh);
+    v.devices = devs;
+    added++;
+  }
+
+  if(added > 0){
+    await saveKeys(`pull device reports (+${added})`);
+  }
+  return { total, added };
+}
+
+/* ---------------- 渲染 ---------------- */
+
 /* 把当前 localStorage 里的明文列表写回仓库 keys_plain.txt */
 async function savePlainList(){
   try{
@@ -592,7 +650,6 @@ function render(){
         <button class="sm ghost" data-act="adddev" data-k="${esc(k)}">加设备</button>
         <button class="sm ghost" data-act="cleardev" data-k="${esc(k)}">清设备</button>
         <button class="sm ghost" data-act="bind" data-k="${esc(k)}">绑HWID</button>
-        <button class="sm ghost" data-act="setplain" data-k="${esc(k)}">填明文</button>
         <button class="sm ${v.banned ? "ok" : "danger"}" data-act="${v.banned ? "unban" : "ban"}" data-k="${esc(k)}">${v.banned ? "解封" : "封禁"}</button>
         <button class="sm danger" data-act="del" data-k="${esc(k)}">删</button>
       </td>
@@ -736,16 +793,6 @@ async function act(actName, key, btn){
       await saveKeys(`cleardev ${key.slice(0, 12)}`);
       msg(`已清空 ${devs.length} 台设备`, "ok");
     }
-    else if(actName === "setplain"){
-      const h = prompt("输入这张卡密的明文（用于显示和复制）:");
-      if(h === null || !h.trim()) return;
-      const pk = h.trim().toUpperCase();
-      if(keyHash(pk) !== key) return msg("明文与哈希不匹配，拒绝写入", "err");
-      rememberPlain(key, pk);
-      await savePlainList();
-      render();
-      msg("已记录明文 " + pk, "ok");
-    }
     else if(actName === "bind"){
       const h = prompt("输入 HWID（留空 = 解除绑定）:", "");
       if(h === null) return;
@@ -845,6 +892,17 @@ $("btnForget").addEventListener("click", () => {
   localStorage.removeItem("ks_branch");
   $("token").value = "";
   msg("已清除本地 Token", "info");
+});
+$("btnPullDev").addEventListener("click", async function(){
+  if(!state.token) return msg("先连接仓库", "err");
+  await withBusy(this, async () => {
+    const r = await fetchDeviceReports();
+    if(r.error) return msg("拉取失败: " + r.error, "err");
+    if(r.total === 0) return msg("没有设备上报", "info");
+    if(r.added === 0) return msg(`收到 ${r.total} 条上报，都已记录`, "info");
+    render();
+    msg(`拉取 ${r.total} 条上报 · 新增 ${r.added} 台设备`, "ok");
+  });
 });
 
 $("btnGen").addEventListener("click", doGenerate);

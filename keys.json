@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "updated": 1798790573,
+  "updated": 1798791947,
   "keys": {
     "U8G3J-RLH29-2X89Z-FMR43": {
       "plan": "premium",
       "expires": 1801382573,
       "hwid": "",
       "banned": false,
-      "max_devices": 1,
+      "max_devices": 3,
       "created": 1798790573
     },
     "5SUWB-C7M2D-V9P52-7XFDQ": {
@@ -28,5 +28,5 @@
     }
   },
   "webhook": "",
-  "sig": "e610de47c8868f8f"
+  "sig": "e810e16d2a080fc1"
 }

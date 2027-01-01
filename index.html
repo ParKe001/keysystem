@@ -178,8 +178,13 @@ function msg(text, kind="info"){
 }
 
 function esc(s){
-  return String(s).replace(/[&<>"']/g, c =>
-    ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':""","'":"&#39;"}[c]));
+  return String(s).replace(/[&<>"']/g, c => {
+    if(c === "&") return "&amp;";
+    if(c === "<") return "&lt;";
+    if(c === ">") return "&gt;";
+    if(c === '"') return String.fromCharCode(38) + "quot;";
+    return "&#39;";
+  });
 }
 
 /* ---------------- 签名（与客户端一致） ---------------- */
